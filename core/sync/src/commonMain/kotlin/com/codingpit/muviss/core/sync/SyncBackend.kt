@@ -97,6 +97,53 @@ interface SyncBackend {
     suspend fun pull(after: Map<SyncTable, SyncCursor>, onPage: suspend (SyncPage) -> Unit): Result<Unit>
 
     /**
+     * [pull] restricted to [tables], for the one place the engine reads a table before pushing it: a
+     * Display Preferences group that is dirty on this device (ADR 0036, #643). A backend that can page
+     * one table alone overrides this; the default reads everything and drops the other tables' pages,
+     * which is correct and only slower.
+     */
+    suspend fun pull(
+        after: Map<SyncTable, SyncCursor>,
+        tables: Set<SyncTable>,
+        onPage: suspend (SyncPage) -> Unit,
+    ): Result<Unit> = pull(after) { page -> if (page.table in tables) onPage(page) }
+
+    /**
+     * [push] made only with [accountId]'s credentials. The session can change while a cycle runs (a
+     * sign-in completing, or a renewal that returns whatever session is stored by then), and a push
+     * carrying another account's token would write this device's rows into that account. A backend that
+     * reads its token per request checks the account before each request and after any renewal, and
+     * fails with [SyncAccountMovedException] instead of sending. The default trusts [push]; it is for
+     * backends with no per-request credentials of their own.
+     *
+     * The engine sends and reads only through [pushAs], [pullAs] and [pushDisplayPreferencesAs]. A wrapper
+     * that delegates with `by` and overrides [push] or [pull] must override these too, or the delegate's
+     * defaults skip its override.
+     */
+    suspend fun pushAs(accountId: String, changes: SyncChangeSet): Result<Unit> = push(changes)
+
+    /** [pull] of [tables], bound to [accountId] as [pushAs] is: never read with another account's credentials. */
+    suspend fun pullAs(
+        accountId: String,
+        after: Map<SyncTable, SyncCursor>,
+        tables: Set<SyncTable>,
+        onPage: suspend (SyncPage) -> Unit,
+    ): Result<Unit> = pull(after, tables, onPage)
+
+    /**
+     * Writes the Display Preferences group [group] as [accountId], only if the account's copy is still the
+     * one it was merged with (ADR 0036, #801). [expected] is the cursor of the pre-read page that held that
+     * copy, or null when the account had none. The result is false, with nothing written, when another
+     * device's write reached the account in between: the merge was made against a copy that no longer
+     * exists, and sending it would overwrite that device's saved choice with a value read before it. The
+     * group then stays dirty, and the next cycle reads the account again.
+     *
+     * The default sends the group as an ordinary [pushAs] and reports true: it is for backends with no
+     * conditional write, which keep the group-level last-write-wins alone.
+     */
+    suspend fun pushDisplayPreferencesAs(accountId: String, group: DisplayPreferencesChange, expected: SyncCursor?): Result<Boolean> = pushAs(accountId, SyncChangeSet(displayPreferences = listOf(group))).map { true }
+
+    /**
      * Until when the grant carried by the current session's credentials runs,
      * **as the server will judge it**, in epoch milliseconds — or null when they
      * grant nothing, or there is no session. It is the grant's deadline, not the
@@ -172,6 +219,9 @@ enum class SyncTable(val cursorKey: String) {
     TRIAGE_SNOOZE("triageSnooze"),
     EPISODE_PLAY("episodePlay"),
     TASTE_PROFILE("tasteProfile"),
+
+    /** The Display Preferences group: one row per account (ADR 0036, #643). Read before its first push whenever it is dirty. */
+    DISPLAY_PREFERENCES("displayPreferences"),
 }
 
 /**

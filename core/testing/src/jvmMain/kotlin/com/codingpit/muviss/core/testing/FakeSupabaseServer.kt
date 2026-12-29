@@ -53,7 +53,14 @@ import java.util.Base64
  *   present in some objects and absent in others is written as `NULL` for the
  *   ones missing it; a key absent from *every* object is not in the statement
  *   at all, so the stored column is left as it was. That second half is how a
- *   client that omits nulls can never clear a column.
+ *   client that omits nulls can never clear a column. Without that `Prefer` a
+ *   POST is a plain insert, and a row that already exists is `409` / `23505`.
+ * - **A filtered `PATCH`** (`?server_seq=eq.N`, any filter [select] takes),
+ *   answered as `Prefer: return=representation` is: the updated rows, `[]`
+ *   when the filter matched none. It runs the same update trigger. It is how
+ *   the Display Preferences group is written only over the copy it was
+ *   merged with (ADR 0036, #801). Under the paid gate it matches nothing, as
+ *   RLS's `using` makes it, so an unentitled `PATCH` is `200 []`.
  * - **The last-write-wins trigger** (`discard_stale_write()` in
  *   `supabase/migrations`): an update whose `updated_at_epoch_ms` is strictly
  *   older than the stored row's is discarded and the old row — including its
@@ -115,6 +122,12 @@ class FakeSupabaseServer(
     var clampFutureTimestamps: Boolean = true,
 ) {
 
+    /**
+     * Tables the project does not have yet, as on a project whose migrations stop before theirs: every request to
+     * one is PostgREST's `404` / `PGRST205`, as for a name it never had. Rows already stored stay, unreachable.
+     */
+    @Volatile var missingTables: Set<String> = emptySet()
+
     /** One HTTP request as the server received it. */
     class Request(
         val method: String,
@@ -126,12 +139,17 @@ class FakeSupabaseServer(
         /** The table a `/rest/v1/<table>` request addressed, or null for anything else. */
         val table: String? get() = path.removePrefix("/rest/v1/").takeIf { path.startsWith("/rest/v1/") }
 
-        val isUpsert: Boolean get() = method == "POST" && table != null
+        /** A write to a table: an upsert or insert (POST), or a conditional update (PATCH). */
+        val isUpsert: Boolean get() = (method == "POST" || method == "PATCH") && table != null
         val isSelect: Boolean get() = method == "GET" && table != null
 
-        /** The rows of an upsert body, parsed. Empty for a request that carried none. */
+        /** The rows of a write's body, parsed: an upsert's array, or a PATCH's one object. Empty for a request that carried none. */
         val rows: List<JsonObject>
-            get() = if (body.isBlank()) emptyList() else (Json.parseToJsonElement(body) as JsonArray).map { it as JsonObject }
+            get() = when (val parsed = if (body.isBlank()) null else Json.parseToJsonElement(body)) {
+                null -> emptyList()
+                is JsonObject -> listOf(parsed)
+                else -> (parsed as JsonArray).map { it as JsonObject }
+            }
     }
 
     private class Fault(val matches: (Request) -> Boolean, val status: Int?, val body: String, var remaining: Int)
@@ -409,7 +427,7 @@ class FakeSupabaseServer(
 
     private fun MockRequestHandleScope.rest(request: Request): HttpResponseData {
         val table = request.table!!
-        if (table != ENTITLEMENT && table !in SCHEMAS) return json(pgError("PGRST205", "Could not find the table 'public.$table'"), HttpStatusCode.NotFound)
+        if (table != ENTITLEMENT && (table !in SCHEMAS || table in missingTables)) return json(pgError("PGRST205", "Could not find the table 'public.$table'"), HttpStatusCode.NotFound)
         if (request.headers.keys.none { it.equals("apikey", ignoreCase = true) }) {
             return json(pgError("PGRST301", "No API key found in request"), HttpStatusCode.Unauthorized)
         }
@@ -422,7 +440,7 @@ class FakeSupabaseServer(
         // is an RLS refusal and a read matches no rows — a silent `200 []`.
         if (!grantsSync(bearer)) {
             return when (request.method) {
-                "GET" -> json("[]")
+                "GET", "PATCH" -> json("[]")
                 else -> json(pgError("42501", "new row violates row-level security policy for table \"$table\""), HttpStatusCode.Forbidden)
             }
         }
@@ -434,8 +452,17 @@ class FakeSupabaseServer(
                 val merge = request.headers.entries.any { it.key.equals("Prefer", ignoreCase = true) && "resolution=merge-duplicates" in it.value }
                 val rows = runCatching { request.rows }.getOrElse { return json(pgError("PGRST102", "Empty or invalid json"), HttpStatusCode.BadRequest) }
                 val failure = upsert(schema, userId, rows, merge)
-                if (failure == null) respond("", HttpStatusCode.NoContent) else json(failure, HttpStatusCode.BadRequest)
+                when {
+                    failure == null -> respond("", HttpStatusCode.NoContent)
+
+                    // PostgREST answers a unique violation with 409, every other failure here with 400.
+                    "\"23505\"" in failure -> json(failure, HttpStatusCode.Conflict)
+
+                    else -> json(failure, HttpStatusCode.BadRequest)
+                }
             }
+
+            "PATCH" -> patch(schema, userId, request)
 
             "GET" -> json(select(schema, userId, request.query).toString())
 
@@ -485,18 +512,8 @@ class FakeSupabaseServer(
                 // ON CONFLICT DO UPDATE SET c = EXCLUDED.c, for the union's non-key columns only.
                 val candidate = existing.toMutableMap()
                 for (name in union) if (name !in schema.key) candidate[name] = proposed.getValue(name)
-                // BEFORE UPDATE trigger `collection_entry_genre_ids_keep` (runs before the last-write-wins one, by name):
-                // an empty `genre_ids` does not replace a stored non-empty one.
-                val storedIds = existing[GENRE_IDS]
-                if (schema.name == COLLECTION_ENTRY && candidate[GENRE_IDS] == JsonPrimitive("") && storedIds != null) candidate[GENRE_IDS] = storedIds
                 schema.notNullViolation(candidate)?.let { return pgError("23502", it) }
-                // BEFORE UPDATE trigger: clamp, then discard a strictly older write, keeping the old row and its seq.
-                clamp(candidate)
-                val (kept, next) = if (schema.name == EPISODE_PLAY) {
-                    episodePlayUpdate(existing, candidate, seq)
-                } else {
-                    discardStaleWrite(existing, candidate, seq)
-                }
+                val (kept, next) = updateTrigger(schema, existing, candidate, seq)
                 overlay[storeKey] = kept
                 seq = next
             }
@@ -504,6 +521,51 @@ class FakeSupabaseServer(
         nextSeq = seq
         stored.putAll(overlay)
         return null
+    }
+
+    /**
+     * BEFORE UPDATE triggers, for an upsert's conflict and a PATCH alike: `collection_entry_genre_ids_keep` first (by
+     * name), so an empty `genre_ids` never replaces a stored one; then clamp, then discard a strictly older write,
+     * keeping the old row and its seq.
+     */
+    private fun updateTrigger(
+        schema: TableSchema,
+        existing: MutableMap<String, JsonElement>,
+        candidate: MutableMap<String, JsonElement>,
+        seq: Long,
+    ): Pair<MutableMap<String, JsonElement>, Long> {
+        val storedIds = existing[GENRE_IDS]
+        if (schema.name == COLLECTION_ENTRY && candidate[GENRE_IDS] == JsonPrimitive("") && storedIds != null) candidate[GENRE_IDS] = storedIds
+        clamp(candidate)
+        return if (schema.name == EPISODE_PLAY) episodePlayUpdate(existing, candidate, seq) else discardStaleWrite(existing, candidate, seq)
+    }
+
+    /**
+     * `PATCH /rest/v1/<table>?<filters>` with `Prefer: return=representation`: `UPDATE ... SET <body's columns>
+     * WHERE <filters>`, over this user's rows only. Answers the rows as the update left them, `[]` when the
+     * filters matched none. Only the update trigger fires, so each updated row draws one `server_seq`.
+     */
+    private fun MockRequestHandleScope.patch(schema: TableSchema, userId: String, request: Request): HttpResponseData {
+        val body = runCatching { request.rows.single() }.getOrElse { return json(pgError("PGRST102", "Empty or invalid json"), HttpStatusCode.BadRequest) }
+        body.keys.firstOrNull { it !in schema.columns }?.let { return json(pgError("PGRST204", "Could not find the '$it' column of '${schema.name}' in the schema cache"), HttpStatusCode.BadRequest) }
+        for ((name, value) in body) schema.columns.getValue(name).typeError(value)?.let { return json(pgError("22P02", "column \"$name\": $it"), HttpStatusCode.BadRequest) }
+        val stored = store(schema.name)
+        val matched = stored.filter { (key, row) ->
+            key.startsWith("$userId|") && request.query.all { (name, expression) -> name in RESERVED_PARAMETERS || matches(row[name] ?: JsonNull, expression) }
+        }
+        val updated = mutableMapOf<String, MutableMap<String, JsonElement>>()
+        var seq = nextSeq
+        for ((key, existing) in matched) {
+            val candidate = existing.toMutableMap()
+            for ((name, value) in body) if (name !in schema.key) candidate[name] = value
+            schema.notNullViolation(candidate)?.let { return json(pgError("23502", it), HttpStatusCode.BadRequest) }
+            val (kept, next) = updateTrigger(schema, existing, candidate, seq)
+            updated[key] = kept
+            seq = next
+        }
+        nextSeq = seq
+        stored.putAll(updated)
+        return json(JsonArray(updated.values.map { JsonObject(it) }).toString())
     }
 
     /** `discard_stale_write()`, after the clamp: a strictly older write leaves the old row and its seq. */
@@ -847,6 +909,26 @@ class FakeSupabaseServer(
                     "label" to text,
                     UPDATED_AT to integer,
                     "deleted" to booleanDefault(false),
+                ),
+            ),
+            // EPIC 51 / ADR 0036 (#643). The Display Preferences group: one row per account, so the key is
+            // empty and the stored key is the user id alone. Every member is NOT NULL and always sent, so no
+            // member has a default, and a push that omitted one would be refused, as PostgREST refuses it.
+            TableSchema(
+                "display_preferences",
+                emptyList(),
+                linkedMapOf(
+                    "theme" to text,
+                    "language" to text,
+                    "region" to text,
+                    "animations_enabled" to Column(Type.BOOLEAN),
+                    "triage_deck_animations" to Column(Type.BOOLEAN),
+                    "tick_animations" to Column(Type.BOOLEAN),
+                    "triage_control_scheme" to text,
+                    "triage_snooze_period" to text,
+                    "triage_snooze_placement" to text,
+                    "muted_genres_in_search" to Column(Type.BOOLEAN),
+                    UPDATED_AT to integer,
                 ),
             ),
             TableSchema(

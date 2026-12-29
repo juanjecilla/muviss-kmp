@@ -449,10 +449,23 @@ Notes:
 - No `deleted` filter is applied server-side on select — `SyncEngine` pulls
   tombstoned rows too (so it can propagate the delete locally) and relies on
   `updated_at_epoch_ms` for the `since` filter, same as every other row.
+- `display_preferences` (EPIC 51, ADR 0036, #643) is the Display Preferences
+  group of `appSettings` as **one row per account**, primary key `user_id`:
+  the ten members, one `updated_at_epoch_ms` stamp for the group, and no
+  `deleted` column, since the group is never removed. Device switches are not in
+  it. Migration `20261228000000_display_preferences_sync.sql`, which also makes
+  the entitlement gate and the privileges (#799); pgTAP in
+  `supabase/tests/database/display_preferences_rls.test.sql`. Sync holds no
+  `delete` grant on it: a hard delete leaves no tombstone, so other devices would
+  keep their copy and one would write it back. Erasing the account removes the
+  row through the `auth.users` cascade.
 
 ## How a sync cycle works (EPIC 39, ADR 0020)
 
-`SyncEngine.syncNow()` runs, under one mutex: **owner check, push, pull, reconcile**.
+`SyncEngine.syncNow()` runs, under one mutex: **owner check, read a dirty
+Display Preferences group, push, pull, reconcile**. The read is the one
+table-specific step (ADR 0036, #643), and it is described under **Read before
+push** below.
 
 **Owner check.** `syncState.ownerAccountId` is the account this database's user
 data belongs to. No owner (a fresh install, or any install from before it
@@ -463,6 +476,111 @@ uploads rewatch history from before plays synced. A *different* account returns
 `resolveAccountChange(DiscardLocalData | MergeLocalDataIntoAccount)`. Plain
 sign-out keeps the owner. `resyncEverything()` is the repair path: forget the
 cursors, mark everything dirty, run a normal cycle.
+
+**Read before push (ADR 0036, #643, #801).** A dirty Display Preferences group is
+read from the account before the push, so a device that has never seen the
+account cannot push its defaults over the account's values. This is the cycle's
+only table-specific ordering. The read is `SyncBackend.pullAs` restricted to that
+table, always from the beginning (it is one row per account, so one page), and
+it does not move the cursor: the main pull does that at the end, as for every
+table. What happens next depends on the stamps, not on the cursor:
+
+- The account has no group: the local group is sent as it is.
+- The account's group is newer than the local unsent edits, or the local group
+  is stamped `0` (the `26.sqm` backfill; a legacy restore raises a null or zero
+  stamp to `1` and otherwise keeps the local stamp, so a restored group is never
+  stamped `0`): the account's group is applied whole and clean, and
+  nothing is sent.
+- Otherwise the two are merged **for the push only**: a member this device
+  changed since the account last saw the group keeps this device's value, every
+  other member takes the account's, with the local stamp. The merged values are written to the row,
+  clean, only once the push has landed and only if the group is still what was
+  read, by stamp and by value (a legacy restore can change values and keep the
+  stamp). `animationsEnabled` is the exception: the OS reduce-motion default
+  written during the upload is not a change, so it is kept and the group is
+  still marked clean; only a write that marked it after the read (a restore)
+  holds it to the read. Until then the dirty row holds only this device's own edits, so a cycle
+  that stops part-way never leaves an account value looking like a local choice.
+
+A group that becomes dirty after the read (an edit while an earlier table is
+uploading) is not sent by that cycle; the next one reads the account first. The
+main pull replaces a clean, stamp-`0` or older group whole and leaves a dirty
+group with newer or equal unsent edits as it is. After the read the engine asks
+the remote switch and the session again, and every request of the cycle is bound
+to the account it started with (`pushAs`/`pullAs`): a sign-in landing mid-cycle
+answers `AccountChanged` and nothing is sent with the other account's token.
+
+**The group's write is a compare-and-set (#801).** The merge is only right while
+the account still holds the copy it was made against, so the group is never
+upserted. With no account copy at the read it is a plain insert (a row created
+since fails `23505`); otherwise a `PATCH ...?server_seq=eq.<seq>` with
+`Prefer: return=representation`, where `<seq>` is the `server_seq` the read saw
+(the read page's cursor). Another device's write in between moves `server_seq`,
+the update matches nothing and answers `[]`. Either miss writes nothing, leaves
+the group dirty and ends the cycle as `Success(displayPreferencesDeferred =
+true)`. So does an update the last-write-wins trigger discards (the server clock
+behind the stored stamp): it still matches the filter and comes back, but with
+the `server_seq` it had, and only a new `server_seq` counts as landed. The miss
+itself clears nothing; the main pull that follows applies the normal stamp rules,
+so a newer account group still replaces the local one whole and clean, and a
+deferred cycle can end with a clean group and nothing left to merge. Otherwise
+the next cycle reads and merges again. Without it, a group from another device with a
+lower stamp than this device's unsent edit would be overwritten by values this
+device read before that group existed. The group is sent last, after the
+library.
+
+**The group never holds up the library (#801).** If the read fails (a failure
+of that one table), the group is skipped for the cycle, stays dirty, and the
+library is pushed as usual; the outcome is `Success(displayPreferencesDeferred =
+true)` when the rest of the cycle, the library push and the main pull,
+completes. If the same table error recurs on the main pull, the cycle ends in a
+failure instead, and the coordinator retries it as it retries any failure. The skip itself clears nothing, but the main pull that follows applies
+the normal stamp rules: a newer account group replaces the local one whole and
+clean, so the cycle can end deferred with a clean group and no pending merge.
+Cancellation and an account switch still end the cycle. A project without the
+table (its migration not applied) answers PostgREST's `404`/`PGRST205`: the
+read and the main pull take it as an empty table and leave its cursor where it
+was, the write is a miss, and the library's pull, reconciliation and cursors
+complete. Any other failure of the main pull still moves no cursor.
+
+**A deferred cycle schedules no retry.** `Success(displayPreferencesDeferred =
+true)` is a success to `SyncCoordinator`: it ends the retry loop, and nothing
+re-runs the cycle for the group alone. The group stays dirty and the next
+normal trigger (foreground, a change, periodic, manual) sends it. A deferred
+cycle that also pushed library rows lowers the pending count the coordinator
+watches (the dirty group is still counted), which can start one more
+change-triggered cycle after the rate limit; it is one cycle, not a loop. That is deliberate: on a project without the table
+every cycle defers, and a retry would loop every 15 minutes for nothing.
+
+**Which members changed (#801).** Each stamped setter marks its member in a
+bitmask; a legacy (unstamped) restore marks the members it changes, and a
+stamped restore that wins marks every member, because it replaces the group as
+a unit: a restored value equal to the local one must still win over an older
+account group. A pull that writes the
+group clean clears the mask. A push that lands marks the group clean and leaves
+the stored mask row as it was: a clean group ignores that row, so a nonzero
+stored value after a landed push is not a failed push. The row is rewritten
+only when an edit during the upload keeps the group
+dirty, the account still has every member that was sent, so their marks are
+retired and only the members marked since the engine read the group stay
+marked. A member changed during the upload keeps its mark even when it ends at
+the value that was sent, because that edit can be newer than the account's
+copy by the next merge. Which members were marked since the read is a second
+reserved row, `_displayPreferencesMarkedSinceRead`, emptied just before the
+read. The mask lives in `syncCursor` under the reserved name
+`_displayPreferencesDirtyMembers` (no migration number was free; a column can
+replace it once one is). `loadCursors` reads only table keys, so neither row is
+a cursor; `resetCursors` (owner change, resync, the weekly full pull) leaves
+both alone; Delete all data removes them. It means something only while the group is
+dirty, and a dirty group without it (an older build's edit, the backfill) falls
+back to "every member that differs from its first-run value". Owner adoption
+and "resync everything" add the members that differ from their first-run value
+to the marks; a group that is already dirty keeps the marks it has, including
+one on a member changed back to its first-run value, so that member still
+keeps its local value at the next merge.
+
+One cost is accepted: an unsent edit to one member is replaced by an account
+group that is newer than it, because the group is one row with one stamp.
 
 **Push.** Table by table, parents first, at most 500 rows per request. Bodies
 carry `null` explicitly (`"rating":null`) because PostgREST's merge-duplicates

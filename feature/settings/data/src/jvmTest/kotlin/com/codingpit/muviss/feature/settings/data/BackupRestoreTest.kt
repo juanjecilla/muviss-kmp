@@ -117,7 +117,7 @@ class BackupRestoreTest {
         updateMutedGenresInSearch(true)
         // The person changed the group, so it carries a stamp (ADR 0036). Device-bound and one-time flags
         // below are not part of a backup.
-        markDisplayPreferencesChanged(nowEpochMs = 9_000L)
+        markDisplayPreferencesChanged(nowEpochMs = 9_000L).await()
         // Device-bound and one-time flags are not part of a backup.
         updateNotificationsEnabled(true)
         updateSyncAutomatically(true)
@@ -198,7 +198,7 @@ class BackupRestoreTest {
             ensureRow()
             updateTheme("LIGHT")
             updateTickAnimations(true)
-            markDisplayPreferencesChanged(nowEpochMs = 1_000L)
+            markDisplayPreferencesChanged(nowEpochMs = 1_000L).await()
         }
 
         restorer(local).restore(backup)
@@ -221,7 +221,7 @@ class BackupRestoreTest {
         newerLocal.appSettingsQueries.run {
             ensureRow()
             updateTheme("LIGHT")
-            markDisplayPreferencesChanged(nowEpochMs = 20_000L)
+            markDisplayPreferencesChanged(nowEpochMs = 20_000L).await()
         }
         restorer(newerLocal).restore(backup)
         val kept = newerLocal.appSettingsQueries.selectSettings().awaitAsOne()
@@ -234,7 +234,7 @@ class BackupRestoreTest {
             ensureRow()
             updateTheme("LIGHT")
             updateMutedGenres("tv:99:Custom")
-            markDisplayPreferencesChanged(nowEpochMs = 9_000L)
+            markDisplayPreferencesChanged(nowEpochMs = 9_000L).await()
         }
         restorer(tiedLocal).restore(backup)
         val tied = tiedLocal.appSettingsQueries.selectSettings().awaitAsOne()
@@ -253,7 +253,7 @@ class BackupRestoreTest {
             local.appSettingsQueries.run {
                 ensureRow()
                 updateTheme("LIGHT")
-                markDisplayPreferencesChanged(nowEpochMs = localStamp)
+                markDisplayPreferencesChanged(nowEpochMs = localStamp).await()
             }
 
             restorer(local).restore(backup)
@@ -265,7 +265,7 @@ class BackupRestoreTest {
     }
 
     @Test
-    fun `a legacy file that changes a default stamps the group 0 and marks it dirty`() = runTest {
+    fun `a legacy file that changes a default stamps the group 1 and marks it dirty`() = runTest {
         val source = newDatabase()
         changePreferences(source)
         val backup = legacy(exporter(source).exportData())
@@ -275,7 +275,46 @@ class BackupRestoreTest {
 
         val row = fresh.appSettingsQueries.selectSettings().awaitAsOne()
         assertEquals("DARK", row.theme)
-        assertEquals(0L, row.displayPreferencesUpdatedAtEpochMs, "older than any real change, so it never beats one on the account")
+        assertEquals(
+            DisplayPreferencesRestorer.LEGACY_RESTORE_STAMP,
+            row.displayPreferencesUpdatedAtEpochMs,
+            "older than any real change, so it never beats one on the account; never 0, which is the backfill's",
+        )
+        assertEquals(true, row.displayPreferencesDirty)
+    }
+
+    @Test
+    fun `a legacy fill onto a backfilled group stamped 0 raises it to 1, so sync cannot take it for the backfill`() = runTest {
+        val source = newDatabase()
+        changePreferences(source)
+        val backup = legacy(exporter(source).exportData())
+
+        val local = newDatabase()
+        local.appSettingsQueries.run {
+            ensureRow()
+            updateRegion("FR")
+            // What 26.sqm's backfill leaves on an upgraded install that had changed a preference.
+            restoreDisplayPreferences(
+                theme = "SYSTEM",
+                language = "",
+                region = "FR",
+                animationsEnabled = true,
+                triageDeckAnimations = true,
+                tickAnimations = true,
+                triageControlScheme = "FOUR_WAY",
+                triageSnoozePeriod = "ONE_WEEK",
+                triageSnoozePlacement = "MIXED_IN",
+                mutedGenresInSearch = false,
+                stampEpochMs = 0L,
+                isDirty = true,
+            ).await()
+        }
+
+        restorer(local).restore(backup)
+
+        val row = local.appSettingsQueries.selectSettings().awaitAsOne()
+        assertEquals("DARK", row.theme)
+        assertEquals(DisplayPreferencesRestorer.LEGACY_RESTORE_STAMP, row.displayPreferencesUpdatedAtEpochMs)
         assertEquals(true, row.displayPreferencesDirty)
     }
 
@@ -289,7 +328,7 @@ class BackupRestoreTest {
         local.appSettingsQueries.run {
             ensureRow()
             updateRegion("FR")
-            markDisplayPreferencesChanged(nowEpochMs = 4_000L)
+            markDisplayPreferencesChanged(nowEpochMs = 4_000L).await()
         }
 
         restorer(local).restore(backup)

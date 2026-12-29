@@ -3,6 +3,9 @@ package com.codingpit.muviss.core.sync
 import app.cash.sqldelight.async.coroutines.awaitAsList
 import app.cash.sqldelight.async.coroutines.awaitAsOneOrNull
 import com.codingpit.muviss.core.common.AppClock
+import com.codingpit.muviss.core.common.flags.SnoozePeriod
+import com.codingpit.muviss.core.common.flags.SnoozePlacement
+import com.codingpit.muviss.core.common.flags.TriageControlScheme
 import com.codingpit.muviss.core.database.MuvissDatabase
 import com.codingpit.muviss.core.database.PlayState
 import com.codingpit.muviss.core.database.playFacts
@@ -59,6 +62,7 @@ internal class RemoteApplier(private val database: MuvissDatabase, private val c
         changes.triageSnoozes.forEach { applyTriageSnooze(it) }
         changes.episodePlays.forEach { applyEpisodePlay(it) }
         changes.tasteProfileItems.forEach { applyTasteProfileItem(it) }
+        changes.displayPreferences.forEach { applyDisplayPreferences(it) }
 
         val touched = buildSet {
             changes.collectionEntries.mapTo(this) { it.mediaId }
@@ -352,6 +356,106 @@ internal class RemoteApplier(private val database: MuvissDatabase, private val c
             deleted = change.deleted,
         )
     }
+
+    /**
+     * The Display Preferences group as a pull delivers it (ADR 0036, #643). Writes the group's members and
+     * its stamp, never a device switch.
+     *
+     * - A clean group takes the account's copy whole.
+     * - A group stamped `0` (the `26.sqm` backfill) takes it whole too: `0` means older than anything on
+     *   the account. A legacy restore writes `1`, never `0`, so it is kept as an unsent edit (#801).
+     * - A dirty group whose unsent edits are older than the account's copy takes that copy whole and
+     *   clean, as a pulled row replaces a local one that is clean or older (ADR 0020).
+     * - A dirty group whose unsent edits are as new or newer is left as it is. It is merged with the
+     *   account's copy only on its way out ([planDisplayPreferencesPush]), never in the row: a value
+     *   borrowed from the account and stored in the dirty row would look like a choice this device made
+     *   to every later cycle, and a retry after an interruption would push it over a newer one (#801).
+     *
+     * A value this build does not know is applied as its default, never stored (see [toGroup]).
+     */
+    private suspend fun applyDisplayPreferences(change: DisplayPreferencesChange) {
+        val queries = database.appSettingsQueries
+        queries.ensureRow()
+        val local = queries.selectSettings().awaitAsOneOrNull() ?: return
+        // The stamp of unsent edits: null when the group is clean, never stamped, or stamped 0 (a backfill).
+        val unsentStamp = local.displayPreferencesUpdatedAtEpochMs?.takeIf { local.displayPreferencesDirty && it != 0L }
+        if (unsentStamp == null || change.updatedAtEpochMs > unsentStamp) {
+            writeDisplayPreferences(change.toGroup(), stamp = change.updatedAtEpochMs, isDirty = false)
+        }
+    }
+
+    /**
+     * What this cycle sends for the dirty group [read], given the account's copy [remote] (null when the
+     * account has none), read just before the push (ADR 0036, #801). Null when nothing is to be sent.
+     *
+     * - No account copy: [read] as it is.
+     * - An account copy newer than [read], or [read] stamped `0`: the copy is applied as a pull would apply
+     *   it ([applyDisplayPreferences], whole and clean), and nothing is sent.
+     * - Otherwise [read] merged with the copy: a member this device changed since the account last saw the group
+     *   ([changedMembers]) keeps this device's value, every other member takes the account's, with [read]'s stamp.
+     *   A member is never kept for differing from its first-run value alone: a device that missed the account's
+     *   later change to it would send its stale copy back (#801). Computed here and written to the row only once
+     *   the push has landed (`LocalChangeLog.markDisplayPreferencesPushed`).
+     */
+    suspend fun planDisplayPreferencesPush(read: DisplayPreferencesChange, changedMembers: Long, remote: DisplayPreferencesChange?): DisplayPreferencesChange? {
+        if (remote == null) return read
+        if (read.updatedAtEpochMs == 0L || remote.updatedAtEpochMs > read.updatedAtEpochMs) {
+            // One transaction, as a page is applied: a setter cannot land between the read and the write.
+            database.transaction { applyDisplayPreferences(remote) }
+            return null
+        }
+        val account = remote.toGroup()
+
+        fun <T> pick(member: Long, mine: T, theirs: T): T = if (changedMembers and member != 0L) mine else theirs
+        return read.copy(
+            theme = pick(DisplayPreferenceMembers.THEME, read.theme, account.theme),
+            language = pick(DisplayPreferenceMembers.LANGUAGE, read.language, account.language),
+            region = pick(DisplayPreferenceMembers.REGION, read.region, account.region),
+            animationsEnabled = pick(DisplayPreferenceMembers.ANIMATIONS_ENABLED, read.animationsEnabled, account.animationsEnabled),
+            triageDeckAnimations = pick(DisplayPreferenceMembers.TRIAGE_DECK_ANIMATIONS, read.triageDeckAnimations, account.triageDeckAnimations),
+            tickAnimations = pick(DisplayPreferenceMembers.TICK_ANIMATIONS, read.tickAnimations, account.tickAnimations),
+            triageControlScheme = pick(DisplayPreferenceMembers.TRIAGE_CONTROL_SCHEME, read.triageControlScheme, account.triageControlScheme),
+            triageSnoozePeriod = pick(DisplayPreferenceMembers.TRIAGE_SNOOZE_PERIOD, read.triageSnoozePeriod, account.triageSnoozePeriod),
+            triageSnoozePlacement = pick(DisplayPreferenceMembers.TRIAGE_SNOOZE_PLACEMENT, read.triageSnoozePlacement, account.triageSnoozePlacement),
+            mutedGenresInSearch = pick(DisplayPreferenceMembers.MUTED_GENRES_IN_SEARCH, read.mutedGenresInSearch, account.mutedGenresInSearch),
+        )
+    }
+
+    private suspend fun writeDisplayPreferences(group: DisplayPreferencesGroup, stamp: Long, isDirty: Boolean) {
+        database.appSettingsQueries.restoreDisplayPreferences(
+            theme = group.theme,
+            language = group.language,
+            region = group.region,
+            animationsEnabled = group.animationsEnabled,
+            triageDeckAnimations = group.triageDeckAnimations,
+            tickAnimations = group.tickAnimations,
+            triageControlScheme = group.triageControlScheme,
+            triageSnoozePeriod = group.triageSnoozePeriod,
+            triageSnoozePlacement = group.triageSnoozePlacement,
+            mutedGenresInSearch = group.mutedGenresInSearch,
+            stampEpochMs = stamp,
+            isDirty = isDirty,
+        ).await()
+    }
+
+    /**
+     * A value this build does not recognise (written by a newer build, or by a client that skipped the
+     * app) becomes the first-run default, as the reading side already does for these enums
+     * (`TriageControlScheme.fromStored` and friends; `AppTheme` falls back to SYSTEM). `language` and
+     * `region` are free text, not enumerations, so they are taken as sent.
+     */
+    private fun DisplayPreferencesChange.toGroup() = DisplayPreferencesGroup(
+        theme = theme.takeIf { it in DisplayPreferenceDefaults.THEMES } ?: DisplayPreferenceDefaults.THEME,
+        language = language,
+        region = region,
+        animationsEnabled = animationsEnabled,
+        triageDeckAnimations = triageDeckAnimations,
+        tickAnimations = tickAnimations,
+        triageControlScheme = TriageControlScheme.fromStored(triageControlScheme).name,
+        triageSnoozePeriod = SnoozePeriod.fromStored(triageSnoozePeriod).name,
+        triageSnoozePlacement = SnoozePlacement.fromStored(triageSnoozePlacement).name,
+        mutedGenresInSearch = mutedGenresInSearch,
+    )
 
     private suspend fun applyEpisodePlay(change: EpisodePlayChange) {
         val local = database.episodePlayQueries.selectById(change.id).awaitAsOneOrNull()

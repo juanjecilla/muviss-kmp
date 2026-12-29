@@ -87,19 +87,19 @@ class SqlDelightSettingsRepository(
     // A Display Preference (ADR 0036): the value and the group's stamp are one statement, so they commit together.
     override suspend fun setTheme(theme: AppTheme) = withContext(dispatchers.io) {
         ensureRow()
-        settingsQueries.updateThemeStamped(theme.name, clock.nowEpochMs())
+        settingsQueries.updateThemeStamped(theme.name, clock.nowEpochMs()).await()
         Unit
     }
 
     override suspend fun setLanguage(language: String) = withContext(dispatchers.io) {
         ensureRow()
-        settingsQueries.updateLanguageStamped(language, clock.nowEpochMs())
+        settingsQueries.updateLanguageStamped(language, clock.nowEpochMs()).await()
         Unit
     }
 
     override suspend fun setRegion(region: String) = withContext(dispatchers.io) {
         ensureRow()
-        settingsQueries.updateRegionStamped(region, clock.nowEpochMs())
+        settingsQueries.updateRegionStamped(region, clock.nowEpochMs()).await()
         Unit
     }
 
@@ -157,7 +157,7 @@ class SqlDelightSettingsRepository(
 
     override suspend fun setMutedGenresInSearch(enabled: Boolean) = withContext(dispatchers.io) {
         ensureRow()
-        settingsQueries.updateMutedGenresInSearchStamped(enabled, clock.nowEpochMs())
+        settingsQueries.updateMutedGenresInSearchStamped(enabled, clock.nowEpochMs()).await()
         Unit
     }
 

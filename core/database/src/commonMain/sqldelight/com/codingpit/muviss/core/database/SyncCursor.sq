@@ -28,16 +28,24 @@ upsert:
 INSERT OR REPLACE INTO syncCursor(tableName, seq)
 VALUES (?, ?);
 
--- Owner change, and "resync everything".
+-- Delete all data: every row, the reserved ones too.
 deleteAll:
 DELETE FROM syncCursor;
+
+-- Owner change, "resync everything" and the weekly full pull: every cursor and `_lastFullPullAt`, but never
+-- `_displayPreferencesDirtyMembers` or `_displayPreferencesMarkedSinceRead`, which record local edits, not how far a
+-- pull went (see AppSettings.sq, `selectDisplayPreferencesDirtyMembers` and `retireAcknowledgedDisplayPreferencesMembers`).
+-- Dropping them while the group is dirty would lose which members the person changed.
+deleteCursors:
+DELETE FROM syncCursor WHERE tableName NOT IN ('_displayPreferencesDirtyMembers', '_displayPreferencesMarkedSinceRead');
 
 -- One row is not a table's cursor: `_lastFullPullAt`, whose `seq` is the epoch
 -- milliseconds at which this device last did a pull from the beginning
 -- (EPIC 40's weekly reconcile, ADR 0021). It lives here because that epic owns
 -- no schema number; `loadCursors` only reads the six table keys, so it never
--- looks like a cursor, and `deleteAll` clearing it is right — a reset is
--- followed by a pull from the beginning.
+-- looks like a cursor, and `deleteCursors` clearing it is right — a reset is
+-- followed by a pull from the beginning. Two more reserved rows,
+-- `_displayPreferencesDirtyMembers` and `_displayPreferencesMarkedSinceRead`, are not about pulls at all: see AppSettings.sq.
 selectByName:
 SELECT *
 FROM syncCursor

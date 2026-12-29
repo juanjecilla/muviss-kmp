@@ -3,6 +3,7 @@ package com.codingpit.muviss.core.sync
 import app.cash.sqldelight.async.coroutines.awaitAsList
 import app.cash.sqldelight.async.coroutines.awaitAsOneOrNull
 import com.codingpit.muviss.core.database.MuvissDatabase
+import com.codingpit.muviss.core.database.SelectDisplayPreferencesIfDirty
 import com.codingpit.muviss.core.database.CollectionEntry as CollectionEntryRow
 import com.codingpit.muviss.core.database.EpisodePlay as EpisodePlayRow
 import com.codingpit.muviss.core.database.EpisodeProgress as EpisodeProgressRow
@@ -33,6 +34,11 @@ internal class LocalChangeLog(private val database: MuvissDatabase) {
      * the row is still the version that was sent: see `clearDirty` in the
      * `.sq` files. So a failure at chunk seven leaves chunks one to six
      * cleared, and an edit made while a chunk was in flight stays dirty.
+     *
+     * The Display Preferences group is the exception: it is not read here. It is sent only by
+     * [pushDisplayPreferences], as the version the engine read and merged with the account's copy before
+     * this push (ADR 0036). A group that became dirty after that read waits for the next cycle, so no
+     * group reaches the account without having been reconciled with it first.
      */
     suspend fun pushDirty(push: suspend (SyncChangeSet) -> Result<Unit>): Int = SyncTable.entries.sumOf { table -> pushTable(table, push) }
 
@@ -86,6 +92,73 @@ internal class LocalChangeLog(private val database: MuvissDatabase) {
             wrap = { SyncChangeSet(tasteProfileItems = it) },
             push = push,
         ) { chunk -> chunk.forEach { database.tasteProfileQueries.clearDirty(it.id, it.updatedAtEpochMs) } }
+
+        // Sent apart, conditionally: see pushDisplayPreferences.
+        SyncTable.DISPLAY_PREFERENCES -> 0
+    }
+
+    /**
+     * Sends [sent] through [push], a write made only over the account copy it was merged with
+     * ([SyncBackend.pushDisplayPreferencesAs]), and marks the group pushed when it lands. False when the
+     * account's copy had moved: nothing was written, and the group stays dirty for the next cycle's read.
+     */
+    suspend fun pushDisplayPreferences(sent: DisplayPreferencesPush, push: suspend (DisplayPreferencesPush) -> Result<Boolean>): Boolean {
+        if (!push(sent).getOrThrow()) return false
+        database.transaction {
+            markDisplayPreferencesPushed(sent)
+            // An edit during the upload refuses the ack above; the account still has every member sent, so only
+            // the marks made since the read stay (#801).
+            database.appSettingsQueries.retireAcknowledgedDisplayPreferencesMembers()
+        }
+        return true
+    }
+
+    /**
+     * The dirty Display Preferences group as this device holds it, or null when there is nothing to send.
+     * The engine reads it before the cycle's push and reconciles it with the account's copy (ADR 0036).
+     */
+    suspend fun dirtyDisplayPreferences(): DirtyDisplayPreferences? {
+        // First, so a member marked from here on counts as an edit made after this read (see
+        // `retireAcknowledgedDisplayPreferencesMembers`).
+        database.appSettingsQueries.resetDisplayPreferencesMarkedSinceRead()
+        return database.appSettingsQueries.selectDisplayPreferencesIfDirty().awaitAsOneOrNull()?.let { row ->
+            DirtyDisplayPreferences(row.toDisplayPreferencesChange(), changedMembers = row.dirtyMembers)
+        }
+    }
+
+    /**
+     * Writes what was sent and marks the group clean, only if the group is still [DisplayPreferencesPush.read]:
+     * see `markDisplayPreferencesPushed`. Until then the merged values exist only in the push, never in the
+     * dirty row, so an interrupted cycle cannot leave a value borrowed from the account looking like a choice
+     * this device made (#801).
+     */
+    private suspend fun markDisplayPreferencesPushed(sent: DisplayPreferencesPush) {
+        val payload = sent.payload
+        val read = sent.read
+        database.appSettingsQueries.markDisplayPreferencesPushed(
+            theme = payload.theme,
+            language = payload.language,
+            region = payload.region,
+            readAnimationsEnabled = read.animationsEnabled,
+            readDirtyMembers = sent.changedMembers,
+            animationsEnabled = payload.animationsEnabled,
+            triageDeckAnimations = payload.triageDeckAnimations,
+            tickAnimations = payload.tickAnimations,
+            triageControlScheme = payload.triageControlScheme,
+            triageSnoozePeriod = payload.triageSnoozePeriod,
+            triageSnoozePlacement = payload.triageSnoozePlacement,
+            mutedGenresInSearch = payload.mutedGenresInSearch,
+            pushedAtEpochMs = read.updatedAtEpochMs,
+            readTheme = read.theme,
+            readLanguage = read.language,
+            readRegion = read.region,
+            readTriageDeckAnimations = read.triageDeckAnimations,
+            readTickAnimations = read.tickAnimations,
+            readTriageControlScheme = read.triageControlScheme,
+            readTriageSnoozePeriod = read.triageSnoozePeriod,
+            readTriageSnoozePlacement = read.triageSnoozePlacement,
+            readMutedGenresInSearch = read.mutedGenresInSearch,
+        )
     }
 
     private suspend fun <T> send(
@@ -117,8 +190,9 @@ internal class LocalChangeLog(private val database: MuvissDatabase) {
         cursors.forEach { (table, cursor) -> database.syncCursorQueries.upsert(table.cursorKey, cursor.position) }
     }
 
+    /** Every cursor and `_lastFullPullAt`; never the Display Preferences member marks, which are local edits (see `deleteCursors`). */
     suspend fun resetCursors() {
-        database.syncCursorQueries.deleteAll()
+        database.syncCursorQueries.deleteCursors()
     }
 
     /** When this device last pulled from the beginning, or null if it has no record of one. Stored under a reserved name in `syncCursor`; see that file. */
@@ -140,6 +214,10 @@ internal class LocalChangeLog(private val database: MuvissDatabase) {
         database.triageSnoozeQueries.markAllDirty()
         database.episodePlayQueries.markAllDirty()
         database.tasteProfileQueries.markAllDirty()
+        // Only a group that has been changed; a never-stamped one is defaults, and defaults are never data (ADR 0036).
+        // Two statements, the marks first: they read whether the group was already dirty (AppSettings.sq).
+        database.appSettingsQueries.markDisplayPreferencesMembersIfStamped()
+        database.appSettingsQueries.markDisplayPreferencesDirtyIfStamped()
     }
 
     /**
@@ -156,8 +234,44 @@ internal class LocalChangeLog(private val database: MuvissDatabase) {
         database.triageSnoozeQueries.deleteAll()
         database.episodePlayQueries.deleteAll()
         database.tasteProfileQueries.deleteAll()
+        // The group belongs to the account being left, so the next pull is the only thing that fills it.
+        database.appSettingsQueries.resetDisplayPreferences()
     }
 }
+
+/**
+ * The Display Preferences group one cycle sends (ADR 0036, #801): [read] is the dirty group as this device
+ * held it when the engine read the account's copy, [payload] is what goes on the wire, [read] merged with
+ * that copy. Both carry [read]'s stamp. [changedMembers] are the members marked changed when [read] was taken. [expected] is where the read of the account's copy ended (null: the
+ * account had none), so the write lands only if that copy is still the account's.
+ */
+internal data class DisplayPreferencesPush(
+    val read: DisplayPreferencesChange,
+    val changedMembers: Long,
+    val payload: DisplayPreferencesChange,
+    val expected: SyncCursor?,
+)
+
+/**
+ * The dirty group as this device holds it, and which of its members this device changed since the account last
+ * saw it ([DisplayPreferenceMembers] bits, `selectDisplayPreferencesDirtyMembers`): read in one statement.
+ */
+internal data class DirtyDisplayPreferences(val group: DisplayPreferencesChange, val changedMembers: Long)
+
+internal fun SelectDisplayPreferencesIfDirty.toDisplayPreferencesChange() = DisplayPreferencesChange(
+    theme = theme,
+    language = language,
+    region = region,
+    animationsEnabled = animationsEnabled,
+    triageDeckAnimations = triageDeckAnimations,
+    tickAnimations = tickAnimations,
+    triageControlScheme = triageControlScheme,
+    triageSnoozePeriod = triageSnoozePeriod,
+    triageSnoozePlacement = triageSnoozePlacement,
+    mutedGenresInSearch = mutedGenresInSearch,
+    // Only ever called on a dirty group, which is stamped (selectDisplayPreferencesIfDirty).
+    updatedAtEpochMs = checkNotNull(displayPreferencesUpdatedAtEpochMs),
+)
 
 internal fun CollectionEntryRow.toChange() = CollectionEntryChange(
     mediaId = mediaId,

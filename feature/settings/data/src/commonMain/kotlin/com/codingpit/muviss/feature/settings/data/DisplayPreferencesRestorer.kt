@@ -8,10 +8,15 @@ import com.codingpit.muviss.core.database.MuvissDatabase
  * [SqlDelightBackupRestorer], which is already the size its row-by-row merge needs.
  *
  * The group is one unit with one stamp. A file that carries the stamp takes the backup's group when that
- * stamp is newer than the local one (a null local stamp loses to any backup stamp; a tie keeps local). A
- * legacy file has no stamp, so the group fills field by field over first-run defaults, the way it always
- * did. When that fill changes something, the group becomes dirty: stamp `0` if the device has no stamp
- * (older than anything on the account, the rule `26.sqm`'s backfill uses), otherwise the stamp it has.
+ * stamp is newer than the local one (a null local stamp loses to any backup stamp; a tie keeps local), and
+ * marks every member changed, not only those whose value moved: the restored group is newer than the local one
+ * as a unit, so an older account group must not win back a member the restore left at the local value (#801).
+ * A legacy file has no stamp, so the group fills field by field over first-run defaults, the way it always
+ * did, and marks only the members the fill changed. When that fill changes something, the group becomes dirty with the stamp it has, or
+ * [LEGACY_RESTORE_STAMP] when that is none or `0`: older than any edit a person makes, so the account's
+ * group still wins, but never `0`, which is `26.sqm`'s backfill alone. Sync replaces a dirty group stamped
+ * `0` whole, so a restore left at `0` would be lost to the account's copy of the same age, including the
+ * one this device is pushing at that moment (ADR 0036, #801).
  *
  * Device switches are never written here. Callers run this inside the restore's transaction.
  */
@@ -53,6 +58,7 @@ internal class DisplayPreferencesRestorer(private val database: MuvissDatabase) 
             // list sits outside the group and has its own rule.
             if (wins(backupStamp, local.displayPreferencesUpdatedAtEpochMs)) {
                 writeGroup(backup.toGroup(), stamp = backupStamp)
+                queries.markEveryDisplayPreferencesMember().await()
             }
         } else {
             val merged = Group(
@@ -68,7 +74,7 @@ internal class DisplayPreferencesRestorer(private val database: MuvissDatabase) 
                 mutedGenresInSearch = if (!localGroup.mutedGenresInSearch) backup.mutedGenresInSearch else localGroup.mutedGenresInSearch,
             )
             if (merged != localGroup) {
-                writeGroup(merged, stamp = local.displayPreferencesUpdatedAtEpochMs ?: 0L)
+                writeGroup(merged, stamp = (local.displayPreferencesUpdatedAtEpochMs ?: 0L).coerceAtLeast(LEGACY_RESTORE_STAMP))
             }
         }
         // The legacy list (ADR 0031) is restored over its default only, as it always was. Until #644 moves the
@@ -123,7 +129,7 @@ internal class DisplayPreferencesRestorer(private val database: MuvissDatabase) 
             mutedGenresInSearch = group.mutedGenresInSearch,
             stampEpochMs = stamp,
             isDirty = true,
-        )
+        ).await()
     }
 
     private fun SettingsExport.toGroup() = Group(
@@ -139,7 +145,10 @@ internal class DisplayPreferencesRestorer(private val database: MuvissDatabase) 
         mutedGenresInSearch = mutedGenresInSearch,
     )
 
-    private companion object {
+    internal companion object {
+        /** The stamp a legacy restore writes over none or `0`: see the class KDoc. */
+        const val LEGACY_RESTORE_STAMP = 1L
+
         // A fresh `appSettings` row, as `ensureRow` seeds it. Mirrors AppSettings.sq: a field equal to
         // its seed has not been chosen, so a legacy restore may fill it.
         const val DEFAULT_THEME = "SYSTEM"

@@ -31,10 +31,14 @@ internal class SupabaseHttpException(
      * never decide that a refusal is the paywall.
      */
     val isRowLevelSecurityRefusal: Boolean get() = status == HTTP_FORBIDDEN && postgrestCode == SQLSTATE_INSUFFICIENT_PRIVILEGE
+
+    /** PostgREST's `PGRST205`: the addressed table is not in its schema cache, so the project lacks that migration. */
+    val isMissingTable: Boolean get() = postgrestCode == POSTGREST_TABLE_NOT_FOUND
 }
 
 private val POSTGREST_CODE = Regex("\"code\"\\s*:\\s*\"([^\"]+)\"")
 private const val SQLSTATE_INSUFFICIENT_PRIVILEGE = "42501"
+private const val POSTGREST_TABLE_NOT_FOUND = "PGRST205"
 
 /**
  * Ktor's `expectSuccess` is off for the shared client (`:core:network`'s

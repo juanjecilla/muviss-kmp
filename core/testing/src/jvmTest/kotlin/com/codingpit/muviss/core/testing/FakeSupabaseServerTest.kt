@@ -3,6 +3,7 @@ package com.codingpit.muviss.core.testing
 import io.ktor.client.HttpClient
 import io.ktor.client.request.get
 import io.ktor.client.request.header
+import io.ktor.client.request.patch
 import io.ktor.client.request.post
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.HttpResponse
@@ -15,6 +16,7 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.long
 import kotlin.test.Test
@@ -434,7 +436,91 @@ class FakeSupabaseServerTest {
     fun a_plain_insert_onto_an_existing_key_is_a_conflict() = runTest {
         upsert("collection_entry", listOf(entry("m1", 10)))
 
-        assertEquals(HttpStatusCode.BadRequest, upsert("collection_entry", listOf(entry("m1", 20)), merge = false).status)
+        assertEquals(HttpStatusCode.Conflict, upsert("collection_entry", listOf(entry("m1", 20)), merge = false).status)
+    }
+
+    private suspend fun patch(table: String, filter: String, row: JsonObject, bearer: String = token): HttpResponse = client.patch("http://fake/rest/v1/$table?$filter") {
+        header("apikey", "anon")
+        header("Authorization", "Bearer $bearer")
+        header("Prefer", "return=representation")
+        setBody(io.ktor.http.content.TextContent(row.toString(), io.ktor.http.ContentType.Application.Json))
+    }
+
+    @Test
+    fun a_patch_filtered_on_the_current_server_seq_updates_the_row_and_moves_its_seq() = runTest {
+        upsert("collection_entry", listOf(entry("m1", 10)))
+        val seq = select("collection_entry").single().seq()
+
+        val response = patch("collection_entry", "server_seq=eq.$seq", entry("m1", 20, "title" to "Patched"))
+
+        assertEquals(HttpStatusCode.OK, response.status)
+        assertEquals(1, (Json.parseToJsonElement(response.bodyAsText()) as JsonArray).size)
+        val stored = select("collection_entry").single()
+        assertEquals("Patched", stored.getValue("title").jsonPrimitive.content)
+        assertTrue(stored.seq() > seq)
+    }
+
+    @Test
+    fun a_patch_with_empty_genre_ids_keeps_the_stored_ones_as_the_migration_trigger_does() = runTest {
+        upsert("collection_entry", listOf(entry("m1", 10, "genre_ids" to "28")))
+        val seq = select("collection_entry").single().seq()
+
+        val response = patch("collection_entry", "server_seq=eq.$seq", entry("m1", 20, "title" to "Patched", "genre_ids" to ""))
+
+        // The PATCH must land (not be rejected, nor answered with an empty `200 []`) and return the updated row ...
+        assertEquals(HttpStatusCode.OK, response.status)
+        val returned = (Json.parseToJsonElement(response.bodyAsText()) as JsonArray).single().jsonObject
+        assertEquals(20L, returned.getValue("updated_at_epoch_ms").jsonPrimitive.long)
+        assertTrue(returned.seq() > seq)
+        // ... and the stored row moved, while the trigger keeps the stored genre_ids for an empty incoming value.
+        val stored = select("collection_entry").single()
+        assertEquals("Patched", stored.getValue("title").jsonPrimitive.content)
+        assertEquals(20L, stored.getValue("updated_at_epoch_ms").jsonPrimitive.long)
+        assertEquals("28", stored.getValue("genre_ids").jsonPrimitive.content)
+    }
+
+    @Test
+    fun a_patch_the_trigger_discards_as_stale_returns_the_stored_row_with_its_old_seq() = runTest {
+        upsert("collection_entry", listOf(entry("m1", 1_000_000)))
+        val seq = select("collection_entry").single().seq()
+        // The server clock now reads earlier: the incoming stamp is clamped below the stored one and discarded.
+        serverNow = 800_000L
+
+        val response = patch("collection_entry", "server_seq=eq.$seq", entry("m1", 1_100_000, "title" to "Patched"))
+
+        assertEquals(HttpStatusCode.OK, response.status)
+        val returned = (Json.parseToJsonElement(response.bodyAsText()) as JsonArray).single() as JsonObject
+        assertEquals(seq, returned.seq(), "a discarded write keeps the sequence it had")
+        assertEquals("Title m1", returned.getValue("title").jsonPrimitive.content)
+    }
+
+    @Test
+    fun a_table_the_project_lacks_is_a_404_pgrst205_for_reads_and_writes() = runTest {
+        server.missingTables = setOf("collection_entry")
+
+        val read = client.get("http://fake/rest/v1/collection_entry?select=*") {
+            header("apikey", "anon")
+            header("Authorization", "Bearer $token")
+        }
+        val write = upsert("collection_entry", listOf(entry("m1", 10)))
+
+        for (response in listOf(read, write)) {
+            assertEquals(HttpStatusCode.NotFound, response.status)
+            assertTrue("PGRST205" in response.bodyAsText())
+        }
+    }
+
+    @Test
+    fun a_patch_filtered_on_a_stale_server_seq_matches_nothing_and_changes_nothing() = runTest {
+        upsert("collection_entry", listOf(entry("m1", 10)))
+        val seq = select("collection_entry").single().seq()
+        upsert("collection_entry", listOf(entry("m1", 15)))
+
+        val response = patch("collection_entry", "server_seq=eq.$seq", entry("m1", 20, "title" to "Patched"))
+
+        assertEquals(HttpStatusCode.OK, response.status)
+        assertEquals("[]", response.bodyAsText())
+        assertEquals("Title m1", select("collection_entry").single().getValue("title").jsonPrimitive.content)
     }
 
     @Test
