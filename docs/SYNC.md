@@ -496,7 +496,10 @@ table. What happens next depends on the stamps, not on the cursor:
   other member takes the account's, with the local stamp. The merged values are written to the row,
   clean, only once the push has landed and only if the group is still what was
   read, by stamp and by value (a legacy restore can change values and keep the
-  stamp). Until then the dirty row holds only this device's own edits, so a cycle
+  stamp). `animationsEnabled` is the exception: the OS reduce-motion default
+  written during the upload is not a change, so it is kept and the group is
+  still marked clean; only a write that marked it after the read (a restore)
+  holds it to the read. Until then the dirty row holds only this device's own edits, so a cycle
   that stops part-way never leaves an account value looking like a local choice.
 
 A group that becomes dirty after the read (an edit while an earlier table is

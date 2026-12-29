@@ -752,9 +752,11 @@ FROM appSettings WHERE id = 0;
 -- the local group merged with the account's copy, and marks it clean. Only if the group is still the version
 -- the push was made from, by its stamp, its changed members AND its values: a setter moves the stamp, but a
 -- legacy backup restore can change values and keep the stamp, and either change must stay dirty until a push
--- carries it. `animationsEnabled` is compared only when this device marked it as changed: the OS reduce-motion
--- default writes it with no stamp and no mark and is not a change (ADR 0036), so it keeps whatever that wrote
--- rather than taking the sent value. A restore that changes it marks it, which the member comparison sees (#801).
+-- carries it. `animationsEnabled` is held to the read only when a write marked it since the read
+-- (`_displayPreferencesMarkedSinceRead`): the OS reduce-motion default writes it with no stamp and no mark and is
+-- not a change (ADR 0036), so it neither refuses the acknowledgement nor takes the sent value, whether or not the
+-- member was already marked in what was sent, and whether the mask is stored or derived from values (a group
+-- dirtied before members were tracked). A restore that changes it marks it since the read, so it stays dirty (#801).
 markDisplayPreferencesPushed:
 UPDATE appSettings
 SET theme = :theme,
@@ -771,7 +773,7 @@ SET theme = :theme,
 WHERE id = 0
   AND displayPreferencesDirty = 1
   AND displayPreferencesUpdatedAtEpochMs = :pushedAtEpochMs
-  AND (CASE WHEN displayPreferencesDirty = 1 THEN coalesce((SELECT seq FROM syncCursor WHERE tableName = '_displayPreferencesDirtyMembers'),
+  AND ((CASE WHEN displayPreferencesDirty = 1 THEN coalesce((SELECT seq FROM syncCursor WHERE tableName = '_displayPreferencesDirtyMembers'),
         ((CASE WHEN theme <> 'SYSTEM' THEN 1 ELSE 0 END)
         | (CASE WHEN language <> '' THEN 2 ELSE 0 END)
         | (CASE WHEN region <> 'US' THEN 4 ELSE 0 END)
@@ -781,18 +783,8 @@ WHERE id = 0
         | (CASE WHEN triageControlScheme <> 'FOUR_WAY' THEN 64 ELSE 0 END)
         | (CASE WHEN triageSnoozePeriod <> 'ONE_WEEK' THEN 128 ELSE 0 END)
         | (CASE WHEN triageSnoozePlacement <> 'MIXED_IN' THEN 256 ELSE 0 END)
-        | (CASE WHEN mutedGenresInSearch <> 0 THEN 512 ELSE 0 END))) ELSE 0 END) = :readDirtyMembers
-  AND (((CASE WHEN displayPreferencesDirty = 1 THEN coalesce((SELECT seq FROM syncCursor WHERE tableName = '_displayPreferencesDirtyMembers'),
-        ((CASE WHEN theme <> 'SYSTEM' THEN 1 ELSE 0 END)
-        | (CASE WHEN language <> '' THEN 2 ELSE 0 END)
-        | (CASE WHEN region <> 'US' THEN 4 ELSE 0 END)
-        | (CASE WHEN animationsEnabled <> 1 THEN 8 ELSE 0 END)
-        | (CASE WHEN triageDeckAnimations <> 1 THEN 16 ELSE 0 END)
-        | (CASE WHEN tickAnimations <> 1 THEN 32 ELSE 0 END)
-        | (CASE WHEN triageControlScheme <> 'FOUR_WAY' THEN 64 ELSE 0 END)
-        | (CASE WHEN triageSnoozePeriod <> 'ONE_WEEK' THEN 128 ELSE 0 END)
-        | (CASE WHEN triageSnoozePlacement <> 'MIXED_IN' THEN 256 ELSE 0 END)
-        | (CASE WHEN mutedGenresInSearch <> 0 THEN 512 ELSE 0 END))) ELSE 0 END) & 8) = 0 OR animationsEnabled = :readAnimationsEnabled)
+        | (CASE WHEN mutedGenresInSearch <> 0 THEN 512 ELSE 0 END))) ELSE 0 END) | (CASE WHEN (coalesce((SELECT seq FROM syncCursor WHERE tableName = '_displayPreferencesMarkedSinceRead'), 0) & 8) = 0 THEN 8 ELSE 0 END)) = (:readDirtyMembers | (CASE WHEN (coalesce((SELECT seq FROM syncCursor WHERE tableName = '_displayPreferencesMarkedSinceRead'), 0) & 8) = 0 THEN 8 ELSE 0 END))
+  AND ((coalesce((SELECT seq FROM syncCursor WHERE tableName = '_displayPreferencesMarkedSinceRead'), 0) & 8) = 0 OR animationsEnabled = :readAnimationsEnabled)
   AND theme = :readTheme
   AND language = :readLanguage
   AND region = :readRegion

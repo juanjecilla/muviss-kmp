@@ -126,7 +126,7 @@ class DisplayPreferencesApplyTest {
     }
 
     @Test
-    fun `an OS motion default written while the push is in flight is kept and does not hold the group dirty`() = runTest {
+    fun `an OS motion default written while the push is in flight is kept and does not hold the group dirty when animations were not marked`() = runTest {
         database.appSettingsQueries.ensureRow()
         database.appSettingsQueries.updateThemeStamped("DARK", 1_000).await()
         val read = read()
@@ -171,6 +171,79 @@ class DisplayPreferencesApplyTest {
         assertFalse(row.animationsEnabled)
         assertTrue(row.displayPreferencesDirty, "the restored animation choice waits for a push to carry it")
         assertEquals(DisplayPreferenceMembers.ANIMATIONS_ENABLED, read().changedMembers, "the theme the account received is no longer marked")
+    }
+
+    @Test
+    fun `an OS motion default written while the push is in flight does not hold the group dirty when animations were already marked`() = runTest {
+        database.appSettingsQueries.ensureRow()
+        // The person chose animations on explicitly, so the member is marked in what is sent (#801).
+        database.appSettingsQueries.updateAnimationsEnabledStamped(true, 1_000).await()
+        database.appSettingsQueries.updateThemeStamped("DARK", 1_000).await()
+        val read = read()
+        assertEquals(DisplayPreferenceMembers.THEME or DisplayPreferenceMembers.ANIMATIONS_ENABLED, read.changedMembers)
+
+        LocalChangeLog(database).pushDisplayPreferences(DisplayPreferencesPush(read.group, read.changedMembers, read.group.copy(language = "fr"), expected = null)) {
+            database.appSettingsQueries.updateAnimationsEnabled(false)
+            Result.success(true)
+        }
+
+        val row = settings()
+        assertFalse(row.animationsEnabled, "the OS default is kept, not overwritten by the value sent")
+        assertEquals("fr", row.language)
+        assertFalse(row.displayPreferencesDirty, "an OS default is not a change, the upload is acknowledged")
+    }
+
+    @Test
+    fun `a legacy restore that changes animations while the push is in flight stays dirty when animations were already marked`() = runTest {
+        database.appSettingsQueries.ensureRow()
+        database.appSettingsQueries.updateAnimationsEnabledStamped(true, 1_000).await()
+        database.appSettingsQueries.updateThemeStamped("DARK", 1_000).await()
+        val read = read()
+        val stamp = checkNotNull(settings().displayPreferencesUpdatedAtEpochMs)
+
+        LocalChangeLog(database).pushDisplayPreferences(DisplayPreferencesPush(read.group, read.changedMembers, read.group, expected = null)) {
+            // Same stamp, same member mask: only the value and the mark made since the read tell it apart.
+            database.appSettingsQueries.restoreDisplayPreferences(
+                theme = "DARK",
+                language = DisplayPreferenceDefaults.LANGUAGE,
+                region = DisplayPreferenceDefaults.REGION,
+                animationsEnabled = false,
+                triageDeckAnimations = DisplayPreferenceDefaults.TRIAGE_DECK_ANIMATIONS,
+                tickAnimations = DisplayPreferenceDefaults.TICK_ANIMATIONS,
+                triageControlScheme = DisplayPreferenceDefaults.TRIAGE_CONTROL_SCHEME,
+                triageSnoozePeriod = DisplayPreferenceDefaults.TRIAGE_SNOOZE_PERIOD,
+                triageSnoozePlacement = DisplayPreferenceDefaults.TRIAGE_SNOOZE_PLACEMENT,
+                mutedGenresInSearch = DisplayPreferenceDefaults.MUTED_GENRES_IN_SEARCH,
+                stampEpochMs = stamp,
+                isDirty = true,
+            ).await()
+            Result.success(true)
+        }
+
+        val row = settings()
+        assertFalse(row.animationsEnabled)
+        assertEquals(stamp, row.displayPreferencesUpdatedAtEpochMs)
+        assertTrue(row.displayPreferencesDirty, "the restored animation choice waits for a push to carry it")
+        assertEquals(DisplayPreferenceMembers.ANIMATIONS_ENABLED, read().changedMembers, "only the member restored during the upload stays marked")
+    }
+
+    @Test
+    fun `an OS motion default written while the push is in flight does not hold a group dirtied before members were tracked`() = runTest {
+        database.appSettingsQueries.ensureRow()
+        database.appSettingsQueries.updateThemeStamped("DARK", 1_000).await()
+        // No stored mask: the marks are derived from values, so the OS write moves the derived animations bit.
+        database.syncCursorQueries.deleteAll()
+        val read = read()
+        assertEquals(DisplayPreferenceMembers.THEME, read.changedMembers)
+
+        LocalChangeLog(database).pushDisplayPreferences(DisplayPreferencesPush(read.group, read.changedMembers, read.group, expected = null)) {
+            database.appSettingsQueries.updateAnimationsEnabled(false)
+            Result.success(true)
+        }
+
+        val row = settings()
+        assertFalse(row.animationsEnabled)
+        assertFalse(row.displayPreferencesDirty)
     }
 
     @Test

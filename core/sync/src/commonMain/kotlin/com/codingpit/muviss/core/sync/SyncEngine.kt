@@ -47,7 +47,10 @@ sealed interface SyncOutcome {
      * The cycle completed. [displayPreferencesDeferred] is true when the dirty Display Preferences group was
      * not sent this time, and only it: the account's copy could not be read before the push, or another
      * device's write reached the account between that read and the push (ADR 0036, #801). The library was
-     * pushed and pulled as usual; the group stays dirty and the next cycle tries it again. Not a failure.
+     * pushed and pulled as usual. Deferring does not clean the group by itself, but the main pull that follows
+     * in the same cycle can: an account group newer than the unsent edits replaces the local one whole and clean
+     * while this stays true (`docs/SYNC.md`). Otherwise the group stays dirty and the next cycle tries it again.
+     * Not a failure.
      */
     data class Success(
         val pushedCount: Int,
