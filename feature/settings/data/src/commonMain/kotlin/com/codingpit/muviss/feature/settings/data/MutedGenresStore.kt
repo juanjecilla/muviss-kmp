@@ -109,7 +109,11 @@ internal class MutedGenresStore(private val database: MuvissDatabase) {
 
     private suspend fun hasChosen(): Boolean = database.mutedGenreChoiceQueries.select().awaitAsOneOrNull() != null
 
-    /** Writes the marker and the rows for [entries] at stamp `0`, dirty: older than any real change on the account (ADR 0036). */
+    /**
+     * Writes the marker and the rows for [entries] at stamp `0`, dirty: older than any real change on the account (ADR 0036).
+     * A row that already exists keeps its own stamp: a decisions-only backup has no marker, so a marker-less device can
+     * hold decisions, and stamp `0` loses to any of them under last-write-wins (ties keep local).
+     */
     private suspend fun writeConverted(entries: List<MutedGenreEntry>) = database.transaction {
         database.mutedGenreChoiceQueries.upsert(
             defaultsAtChoice = MutedGenresCodec.encode(MutedGenresCodec.DEFAULTS),
@@ -118,21 +122,27 @@ internal class MutedGenresStore(private val database: MuvissDatabase) {
         )
         val listed = entries.map { it.key }.toSet()
         entries.filter { entry -> MutedGenresCodec.DEFAULTS.none { it.key == entry.key } }.forEach { entry ->
-            upsertDecision(entry.key, entry.name, deleted = false)
+            insertConvertedDecision(entry.key, entry.name, deleted = false)
         }
         MutedGenresCodec.DEFAULTS.filter { it.key !in listed }.forEach { default ->
-            upsertDecision(default.key, default.name, deleted = true)
+            insertConvertedDecision(default.key, default.name, deleted = true)
         }
     }
 
-    private suspend fun upsertDecision(key: GenreKey, name: String, deleted: Boolean) = database.mutedGenreQueries.upsert(
-        mediaType = key.type.wireName,
-        genreId = key.id.toLong(),
-        name = name,
-        deleted = deleted,
-        isDirty = true,
-        updatedAtEpochMs = 0L,
-    )
+    /** Writes a converted decision only where none exists: an existing row, whatever its stamp, is never replaced by `0`. */
+    private suspend fun insertConvertedDecision(key: GenreKey, name: String, deleted: Boolean) {
+        val mediaType = key.type.wireName
+        val genreId = key.id.toLong()
+        if (database.mutedGenreQueries.selectOne(mediaType, genreId).awaitAsOneOrNull() != null) return
+        database.mutedGenreQueries.upsert(
+            mediaType = mediaType,
+            genreId = genreId,
+            name = name,
+            deleted = deleted,
+            isDirty = true,
+            updatedAtEpochMs = 0L,
+        )
+    }
 
     companion object {
         /** The effective set from a stored marker and its decisions, for the flows that hold both (the settings flow, the export). */

@@ -102,6 +102,43 @@ class LegacyMutedGenresRestoreTest {
         assertEquals(true, pinned.isDirty, "it reaches the account with the marker")
     }
 
+    /** A source whose decisions are newer than any legacy conversion: Talk live, Horror tombstoned, both at stamp 5000. */
+    private suspend fun decisionsOnlyBackup(): String {
+        val source = inMemoryDatabase()
+        source.mutedGenreQueries.upsert("tv", 10767L, "Talk", deleted = false, isDirty = false, updatedAtEpochMs = 5_000L)
+        source.mutedGenreQueries.upsert("movie", 27L, "Horror", deleted = true, isDirty = false, updatedAtEpochMs = 5_000L)
+        return exporter(source).exportData()
+    }
+
+    @Test
+    fun `a legacy restore after a decisions-only backup keeps a newer live decision the empty list would tombstone`() = runTest {
+        // A decisions-only backup carries no marker, so a legacy restore on the same device still converts. Its empty
+        // list would tombstone every default, Talk included, at stamp 0; the newer live Talk decision must survive.
+        val device = inMemoryDatabase()
+        restorer(device).restore(decisionsOnlyBackup())
+
+        restorer(device).restore(legacyBackup(""))
+
+        val talk = device.mutedGenreQueries.selectOne("tv", 10767L).executeAsOne()
+        assertEquals(false, talk.deleted, "the newer live decision wins over stamp 0")
+        assertEquals(5_000L, talk.updatedAtEpochMs)
+        assertTrue(MutedGenreEntry(GenreKey(MediaType.TV, "10767"), "Talk") in MutedGenresStore(device).effective())
+    }
+
+    @Test
+    fun `a legacy restore after a decisions-only backup keeps a newer tombstone the legacy list would revive`() = runTest {
+        // The legacy list names Horror, but the newer tombstone the decisions-only backup carried must keep it unmuted.
+        val device = inMemoryDatabase()
+        restorer(device).restore(decisionsOnlyBackup())
+
+        restorer(device).restore(legacyBackup("movie:27:Horror"))
+
+        val horrorRow = device.mutedGenreQueries.selectOne("movie", 27L).executeAsOne()
+        assertEquals(true, horrorRow.deleted, "the newer tombstone wins over the legacy list's stamp 0")
+        assertEquals(5_000L, horrorRow.updatedAtEpochMs)
+        assertTrue(horror !in MutedGenresStore(device).effective())
+    }
+
     @Test
     fun `a partial backup without settings that supplies a marker keeps the custom list this device converts`() = runTest {
         // A partial backup carries a marker and no settings group, so restoreGroup never runs. The device's own
