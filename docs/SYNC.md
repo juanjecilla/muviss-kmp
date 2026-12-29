@@ -472,7 +472,8 @@ Notes:
   `20261230000000_muted_genre_choice_earliest.sql`, pgTAP in
   `supabase/tests/database/muted_genre_choice_earliest.test.sql`) discards a push whose
   `(updated_at_epoch_ms, defaults_at_choice)` is later, and the device applies the same
-  order in `MutedGenreChoiceOrder`. The effective set is computed on
+  order in `MutedGenreChoiceOrder`. A stamp of `0` (a legacy conversion) yields to any
+  dated choice. The effective set is computed on
   the device, never on the server: `muted(g) = decision(g)?.let { !deleted } ?: (g in
   marker.defaults)`.
 
@@ -625,7 +626,8 @@ the request was on the wire is sent next time.
 looped until an **empty** page: Supabase's `max_rows` cuts a response silently,
 so a short page does not mean finished. Each page is applied in one
 transaction. A pulled row replaces a local one when the local row is clean or
-the pulled one is strictly newer than unsent edits; a winning `collectionEntry`
+the pulled one is strictly newer than unsent edits (the Muted Genres marker is the
+exception: the earliest choice wins, dirty or not, #813); a winning `collectionEntry`
 takes user fields only (favorite, rating, note, tombstone, add date) and keeps
 this device's snapshot fields.
 

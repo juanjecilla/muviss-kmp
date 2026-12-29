@@ -278,6 +278,41 @@ class MutedGenresSyncTest {
     }
 
     @Test
+    fun `a_dirty_earlier_marker_is_kept_and_pushed_over_a_later_account_marker`() = runTest {
+        // The account holds a later marker. A's earlier one is unsent: the pre-push read does not replace it, and it
+        // reaches the server, which keeps the earlier choice (#813).
+        val b = device()
+        b.chooseUnder(DEFAULTS_NEWER, at = 2_000L)
+        b.choose(mediaType = "movie", genreId = HORROR, name = "Horror", muted = true, at = 2_000L)
+        b.sync()
+
+        val a = device()
+        a.chooseUnder(DEFAULTS, at = 1_000L)
+        a.sync()
+
+        assertEquals(DEFAULTS, accountMarker()?.text("defaults_at_choice"))
+        assertEquals(1_000L, accountMarker()?.getValue("updated_at_epoch_ms")?.jsonPrimitive?.content?.toLong())
+        assertEquals(DEFAULTS, a.marker()?.defaultsAtChoice)
+        assertFalse(a.marker()?.isDirty ?: true, "the push cleared A's marker")
+    }
+
+    @Test
+    fun `a_dated_choice_wins_over_a_legacy_marker_stamped_zero_in_either_order`() = runTest {
+        // Rule A (#813): a legacy conversion is undated and yields to any dated choice, as under last-write-wins.
+        val a = device()
+        a.convertedMarker(defaults = DEFAULTS_NEWER)
+        a.sync()
+        val b = device()
+        b.chooseUnder(DEFAULTS, at = 2_000L)
+        b.sync()
+        a.sync()
+
+        assertEquals(2_000L, accountMarker()?.getValue("updated_at_epoch_ms")?.jsonPrimitive?.content?.toLong())
+        assertEquals(DEFAULTS, a.marker()?.defaultsAtChoice, "A's converted marker gave way to B's dated choice")
+        assertEquals(DEFAULTS, b.marker()?.defaultsAtChoice)
+    }
+
+    @Test
     fun `two_legacy_markers_stamped_zero_resolve_to_the_same_snapshot_on_every_device`() = runTest {
         // Two devices converted different legacy lists, both stamped 0. The tie-break is the snapshot itself, so
         // the account and both devices agree on one of them whichever pushes first.

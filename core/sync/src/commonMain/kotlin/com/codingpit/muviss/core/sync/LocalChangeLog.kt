@@ -44,7 +44,8 @@ internal class LocalChangeLog(private val database: MuvissDatabase) {
      *
      * The Muted Genres marker is sent only as the version the engine read before the push, stamped
      * [mutedGenreChoiceStamp] (null: none was dirty then). A marker written after that read has not been
-     * through it, so it stays dirty for the next cycle (#644).
+     * through it, so it stays dirty for the next cycle (#644). The server keeps the earliest choice (#813), so a
+     * later marker sent here is discarded there and the pull brings the account's back.
      */
     suspend fun pushDirty(mutedGenreChoiceStamp: Long?, push: suspend (SyncChangeSet) -> Result<Unit>): Int = SyncTable.entries.sumOf { table -> pushTable(table, mutedGenreChoiceStamp, push) }
 

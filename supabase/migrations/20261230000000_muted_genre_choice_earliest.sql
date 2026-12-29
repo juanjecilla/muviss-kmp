@@ -14,7 +14,7 @@
 --
 -- The stamp clamp and `server_seq` are the same as `discard_stale_write()`'s. Only the comparison differs, and the
 -- other tables keep last-write-wins: this function is used by `muted_genre_choice` alone.
-create or replace function discard_later_choice()
+create or replace function public.discard_later_choice()
 returns trigger
 language plpgsql
 security definer
@@ -44,4 +44,4 @@ $$;
 drop trigger if exists muted_genre_choice_lww on public.muted_genre_choice;
 create trigger muted_genre_choice_lww
   before insert or update on public.muted_genre_choice
-  for each row execute function discard_later_choice();
+  for each row execute function public.discard_later_choice();
