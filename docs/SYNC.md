@@ -487,8 +487,9 @@ table. What happens next depends on the stamps, not on the cursor:
 
 - The account has no group: the local group is sent as it is.
 - The account's group is newer than the local unsent edits, or the local group
-  is stamped `0` (the `26.sqm` backfill; a legacy restore writes `1`, so it is
-  never taken for one): the account's group is applied whole and clean, and
+  is stamped `0` (the `26.sqm` backfill; a legacy restore raises a null or zero
+  stamp to `1` and otherwise keeps the local stamp, so a restored group is never
+  stamped `0`): the account's group is applied whole and clean, and
   nothing is sent.
 - Otherwise the two are merged **for the push only**: a member this device
   changed since the account last saw the group keeps this device's value, every
