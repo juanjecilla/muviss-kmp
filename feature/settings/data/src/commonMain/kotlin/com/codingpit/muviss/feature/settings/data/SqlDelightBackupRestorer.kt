@@ -63,6 +63,10 @@ class SqlDelightBackupRestorer(
         // The refresh comes after the commit: the transaction is the whole restore, so a widget never reads half of it.
         return widgetRefresher.refreshingAfter(dispatchers.io) {
             database.transactionWithResult {
+                // The device's own legacy list converts before any muted choice from the backup lands, whether or not
+                // the backup carries settings: a marker taken first would hide that list from the effective set, and the
+                // conversion would then skip it. Idempotent, so a device that already converted is a no-op (ADR 0036, #814).
+                MutedGenresStore(database).convertLegacy()
                 val tally = Tally()
                 backup.collection.forEach { tally.count(restoreCollectionEntry(it)) }
                 backup.progress.forEach { tally.count(restoreProgress(it)) }

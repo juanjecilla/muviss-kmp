@@ -18,6 +18,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertTrue
 
 /**
  * The restore of a file from before the Muted Genres decisions (ADR 0036, #814): no marker, no decisions, no group
@@ -99,5 +100,28 @@ class LegacyMutedGenresRestoreTest {
         assertEquals(false, pinned.deleted)
         assertEquals(0L, pinned.updatedAtEpochMs, "older than any real decision, so a newer one still wins")
         assertEquals(true, pinned.isDirty, "it reaches the account with the marker")
+    }
+
+    @Test
+    fun `a partial backup without settings that supplies a marker keeps the custom list this device converts`() = runTest {
+        // A partial backup carries a marker and no settings group, so restoreGroup never runs. The device's own
+        // custom list must still convert before the marker lands; otherwise the marker hides it and the later
+        // conversion skips it because the marker already exists (#814).
+        val source = inMemoryDatabase()
+        source.mutedGenreChoiceQueries.upsert(defaultsAtChoice = "tv:10767:Talk", updatedAtEpochMs = 5_000L, isDirty = false)
+        val exported = Json.parseToJsonElement(exporter(source).exportData()).jsonObject
+        val partial = JsonObject(exported - "settings" - "mutedGenres").toString()
+
+        val device = inMemoryDatabase()
+        device.appSettingsQueries.run {
+            ensureRow()
+            updateMutedGenres("tv:99:Custom")
+        }
+
+        restorer(device).restore(partial)
+
+        val custom = MutedGenreEntry(GenreKey(MediaType.TV, "99"), "Custom")
+        assertTrue(custom in MutedGenresStore(device).effective(), "the device's custom mute survives the restore")
+        assertEquals(5_000L, device.mutedGenreChoiceQueries.select().executeAsOne().updatedAtEpochMs, "the backup's marker is taken")
     }
 }
