@@ -193,7 +193,7 @@ jobs:
           ref: ${{ needs.tag.outputs.tag }}
 
       - name: Set up Ruby
-        uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
+        uses: ruby/setup-ruby@c04864c8440636611d91260c6d4f607989d5d39e # v1.351.0
 
       - name: Record the candidate's track on the release issue
         env:
@@ -361,7 +361,7 @@ jobs:
 
       - name: Set up Ruby
         if: steps.ready.outputs.ok == 'true'
-        uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
+        uses: ruby/setup-ruby@c04864c8440636611d91260c6d4f607989d5d39e # v1.351.0
         with:
           bundler-cache: true
 
@@ -444,7 +444,7 @@ jobs:
           ref: ${{ needs.tag.outputs.tag }}
 
       - name: Set up Ruby
-        uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
+        uses: ruby/setup-ruby@c04864c8440636611d91260c6d4f607989d5d39e # v1.351.0
 
       - name: Record the TestFlight upload on the release issue
         continue-on-error: true
