@@ -6,7 +6,7 @@
 -- Everything runs inside one transaction that is rolled back.
 begin;
 
-select plan(46);
+select plan(48);
 
 -- Users:
 --   a  entitled, expires in 30 days
@@ -68,24 +68,41 @@ select ok(
 
 -- Every synced table: the claim is in both halves of the policy, and the
 -- policy is flat (ADR 0022 invariant 4: no subquery).
+--
+-- A synced table is every table in `public` but the ones named here, so a new
+-- one is checked without being added to a list (#1698). `entitlement` is how a
+-- lapsed client learns it lapsed, so it must be readable without the claim. A
+-- table that is meant to be ungated is added here, with its reason.
+create temporary view synced_table as
+  select c.oid, c.relname, c.relrowsecurity
+    from pg_class c
+   where c.relnamespace = 'public'::regnamespace and c.relkind in ('r', 'p')
+     and c.relname not in ('entitlement');
+
+select ok(
+  (select count(*) from synced_table where relname in ('collection_entry', 'cowatch_pool_entry', 'muted_genre')) = 3,
+  'the list of synced tables is not empty, so the checks below compare something'
+);
 select is(
-  (select count(*)::int from pg_policies
+  (select array_agg(relname::text order by relname) from synced_table where not relrowsecurity),
+  null,
+  'row level security is on for every synced table'
+);
+select is(
+  (select array_agg(tablename || ': ' || policyname order by tablename, policyname) from pg_policies
     where schemaname = 'public'
-      and tablename in ('collection_entry', 'episode_progress', 'media_list', 'list_entry', 'triage_decision',
-                        'episode_play', 'triage_snooze', 'cowatch_link', 'cowatch_pool_entry')
+      and tablename in (select relname from synced_table)
       and ((qual is not null and qual not like '%sync_until%')
         or (with_check is not null and with_check not like '%sync_until%'))),
-  0,
+  null,
   'no policy on a synced table can be satisfied without sync_until'
 );
 select is(
-  (select count(distinct tablename)::int from pg_policies
-    where schemaname = 'public'
-      and tablename in ('collection_entry', 'episode_progress', 'media_list', 'list_entry', 'triage_decision',
-                        'episode_play', 'triage_snooze', 'cowatch_link', 'cowatch_pool_entry')
-      and cmd in ('ALL', 'SELECT')),
-  9,
-  'and all nine still have a read policy, none dropped along with an older permissive one'
+  (select array_agg(relname::text order by relname) from synced_table
+    where not exists (select 1 from pg_policies
+      where schemaname = 'public' and tablename = relname and cmd in ('ALL', 'SELECT'))),
+  null,
+  'and every one still has a read policy, none dropped along with an older permissive one'
 );
 select is(
   (select count(*)::int from pg_policies
