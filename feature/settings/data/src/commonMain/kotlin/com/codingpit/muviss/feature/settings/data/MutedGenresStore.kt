@@ -27,13 +27,13 @@ internal class MutedGenresStore(private val database: MuvissDatabase) {
 
     /**
      * The marker and its decisions read in one transaction, so no caller pairs a marker with rows from another
-     * write (a backup restore commits both together). Callers that also read other tables wrap [readSnapshot] in
-     * their own transaction instead.
+     * write (a backup restore commits both together). The settings flow reads them with the row in one statement
+     * instead (`selectSettingsWithMutedGenres`), so it takes no transaction on an idle re-emission (#2030).
      */
     suspend fun snapshot(): Snapshot = database.transactionWithResult { readSnapshot() }
 
     /** The marker and the decisions, without opening a transaction: only for use inside one. */
-    suspend fun readSnapshot(): Snapshot = Snapshot(
+    private suspend fun readSnapshot(): Snapshot = Snapshot(
         choice = database.mutedGenreChoiceQueries.select().awaitAsOneOrNull(),
         rows = database.mutedGenreQueries.selectAll().awaitAsList(),
     )
@@ -143,20 +143,26 @@ internal class MutedGenresStore(private val database: MuvissDatabase) {
 
     companion object {
         /** The effective set from a stored marker and its decisions, for the flows that hold both (the settings flow, the export). */
-        fun effectiveOf(choice: MutedGenreChoice?, rows: List<MutedGenre>): List<MutedGenreEntry> = MutedGenresRule.effective(
+        fun effectiveOf(choice: MutedGenreChoice?, rows: List<MutedGenre>): List<MutedGenreEntry> = effectiveOf(choice?.defaultsAtChoice, rows.toDecisions())
+
+        /** The same, from the marker's stored defaults (null when there is no marker) and the decisions already parsed. */
+        fun effectiveOf(defaultsAtChoice: String?, decisions: List<MutedGenreDecision>): List<MutedGenreEntry> = MutedGenresRule.effective(
             // Filtered as a legacy list is: a marker restored from a backup or pulled from the account is stored as
             // it came, and a non-numeric id would list a genre that no choice can ever write (#814).
-            defaults = choice?.let { usable(MutedGenresCodec.decode(it.defaultsAtChoice)) } ?: MutedGenresCodec.DEFAULTS,
-            decisions = rows.toDecisions(),
+            defaults = defaultsAtChoice?.let { usable(MutedGenresCodec.decode(it)) } ?: MutedGenresCodec.DEFAULTS,
+            decisions = decisions,
         )
 
         /** An entry whose genre id is not a number cannot be stored as a decision: it is skipped, not thrown on (ADR 0036). */
         private fun usable(entries: List<MutedGenreEntry>): List<MutedGenreEntry> = entries.filter { it.key.id.toLongOrNull() != null }
 
         /** A row whose media type this build does not know is skipped rather than failing the list, as an unparsable entry is. */
-        fun List<MutedGenre>.toDecisions(): List<MutedGenreDecision> = mapNotNull { row ->
-            val type = MediaType.entries.firstOrNull { it.wireName == row.mediaType } ?: return@mapNotNull null
-            MutedGenreDecision(GenreKey(type, row.genreId.toString()), row.name, deleted = row.deleted)
+        fun List<MutedGenre>.toDecisions(): List<MutedGenreDecision> = mapNotNull { row -> decisionOf(row.mediaType, row.genreId, row.name, row.deleted) }
+
+        /** One decision from its stored columns, or null for a media type this build does not know. */
+        fun decisionOf(mediaType: String, genreId: Long, name: String, deleted: Boolean): MutedGenreDecision? {
+            val type = MediaType.entries.firstOrNull { it.wireName == mediaType } ?: return null
+            return MutedGenreDecision(GenreKey(type, genreId.toString()), name, deleted = deleted)
         }
 
         private fun sameKeys(entries: List<MutedGenreEntry>, other: List<MutedGenreEntry>): Boolean = entries.map { it.key }.toSet() == other.map { it.key }.toSet()

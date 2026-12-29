@@ -189,6 +189,32 @@ SELECT *
 FROM appSettings
 WHERE id = 0;
 
+-- The settings the app shows, with the Muted Genres marker and every decision (ADR 0036, #814): one row per
+-- decision, or one row with null `genre*` columns when there is none. One statement on purpose: SQLite reads it
+-- as one snapshot, so the settings flow never pairs a marker with decisions from another write, and it needs no
+-- transaction to do so. A transaction would be a write lock on desktop (`BEGIN IMMEDIATE`), taken on every
+-- re-emission of an idle flow (#2030). Its listener covers all three tables. Tombstones are kept: they are
+-- decisions too (an unmuted default).
+selectSettingsWithMutedGenres:
+SELECT
+    s.theme,
+    s.language,
+    s.region,
+    s.notificationsEnabled,
+    s.crashReportsEnabled,
+    s.mutedGenresInSearch,
+    s.deviceBackupEnabled,
+    c.defaultsAtChoice AS choiceDefaultsAtChoice,
+    g.mediaType AS genreMediaType,
+    g.genreId AS genreId,
+    g.name AS genreName,
+    g.deleted AS genreDeleted
+FROM appSettings s
+LEFT JOIN mutedGenreChoice c ON c.id = 0
+LEFT JOIN mutedGenre g ON 1
+WHERE s.id = 0
+ORDER BY g.mediaType ASC, g.genreId ASC;
+
 -- `language` seeds as '' (feature/settings/domain's SupportedLocales.SYSTEM_DEFAULT_LANGUAGE),
 -- not 'en-US' (issue #136): a brand-new row has never had an explicit pick,
 -- so it resolves from the device locale (SupportedLocales.resolveLanguage)

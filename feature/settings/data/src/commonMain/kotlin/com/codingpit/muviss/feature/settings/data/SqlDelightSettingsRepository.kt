@@ -17,6 +17,7 @@ import com.codingpit.muviss.core.database.MutedGenreChoiceQueries
 import com.codingpit.muviss.core.database.MutedGenreQueries
 import com.codingpit.muviss.core.database.MuvissDatabase
 import com.codingpit.muviss.core.database.ProfileQueries
+import com.codingpit.muviss.core.database.SelectSettingsWithMutedGenres
 import com.codingpit.muviss.core.database.TasteProfileQueries
 import com.codingpit.muviss.core.database.TriageDecisionQueries
 import com.codingpit.muviss.core.database.TriageSnoozeQueries
@@ -30,7 +31,6 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -88,14 +88,11 @@ class SqlDelightSettingsRepository(
      * string (ADR 0036). The legacy string is converted before the first read, so a device with a custom list
      * never shows the defaults for a moment.
      */
-    // The three sources are only triggers: each emission is a fresh read of all of them in one transaction, so a
-    // restore that commits the marker and its decisions together can never show a first emission that mixes the two
-    // (#814). Nothing here reads a source outside that transaction.
-    override fun observeSettings(): Flow<AppSettings> = merge(
-        settingsQueries.selectSettings().asFlow().map { },
-        database.mutedGenreChoiceQueries.select().asFlow().map { },
-        database.mutedGenreQueries.selectAll().asFlow().map { },
-    )
+    // One query over the row, the marker and the decisions, listening to all three tables: a single SELECT is one
+    // snapshot, so a restore that commits the marker and its decisions together can never show an emission that
+    // mixes the two (#814), and no re-emission takes a transaction, which on desktop is a write lock (#2030).
+    override fun observeSettings(): Flow<AppSettings> = settingsQueries.selectSettingsWithMutedGenres()
+        .asFlow()
         .onStart { convertLegacyMutedGenres() }
         .map { readSettings() }
         .distinctUntilChanged()
@@ -207,13 +204,19 @@ class SqlDelightSettingsRepository(
     // collector therefore needs the IO boundary here, not only on the upstream query.
     private suspend fun ensureRow() = withContext(dispatchers.io) { settingsQueries.ensureRow() }
 
-    /** The settings row and the Muted Genres, read in one transaction so the flow never pairs them from different writes (#814). */
+    /**
+     * The settings row and the Muted Genres from one statement, so the flow never pairs them from different writes
+     * (#814). Read only: a transaction here would run on every re-emission, idle ones included (#2030).
+     */
     private suspend fun readSettings(): AppSettings = withContext(dispatchers.io) {
-        database.transactionWithResult {
-            val row = settingsQueries.selectSettings().awaitAsOneOrNull()
-            val muted = mutedGenres.readSnapshot()
-            row?.toDomain(muted.effective) ?: AppSettings()
+        val rows = settingsQueries.selectSettingsWithMutedGenres().awaitAsList()
+        val first = rows.firstOrNull() ?: return@withContext AppSettings()
+        val decisions = rows.mapNotNull { row ->
+            val mediaType = row.genreMediaType ?: return@mapNotNull null
+            val genreId = row.genreId ?: return@mapNotNull null
+            MutedGenresStore.decisionOf(mediaType, genreId, row.genreName.orEmpty(), row.genreDeleted ?: false)
         }
+        first.toDomain(MutedGenresStore.effectiveOf(first.choiceDefaultsAtChoice, decisions))
     }
 
     /** Converts this device's legacy Muted Genres string once (ADR 0036). Idempotent, so every entry point may call it. */
@@ -227,7 +230,7 @@ class SqlDelightSettingsRepository(
 
     // A restored backup from a newer build can store a theme this one does not know; it is kept
     // as is (a later build reads it again) and shown as the system theme meanwhile, never thrown.
-    private fun AppSettingsRow.toDomain(effectiveMutedGenres: List<MutedGenreEntry>): AppSettings = AppSettings(
+    private fun SelectSettingsWithMutedGenres.toDomain(effectiveMutedGenres: List<MutedGenreEntry>): AppSettings = AppSettings(
         theme = AppTheme.entries.firstOrNull { it.name == theme } ?: AppTheme.SYSTEM,
         language = language,
         region = region,
