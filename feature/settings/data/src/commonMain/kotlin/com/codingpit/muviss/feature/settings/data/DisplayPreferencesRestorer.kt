@@ -126,7 +126,7 @@ internal class DisplayPreferencesRestorer(private val database: MuvissDatabase) 
      */
     suspend fun restoreDecision(row: MutedGenreExport): Boolean {
         val queries = database.mutedGenreQueries
-        val genreId = row.genreId.toLong()
+        val genreId = row.genreId
         val local = queries.selectOne(mediaType = row.mediaType, genreId = genreId).awaitAsOneOrNull()
         if (!wins(row.updatedAtEpochMs, local?.updatedAtEpochMs)) return false
         queries.upsert(

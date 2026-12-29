@@ -54,6 +54,38 @@ class LegacyMutedGenresRestoreTest {
     }
 
     @Test
+    fun `a genre id beyond Int survives a legacy conversion through export and restore`() = runTest {
+        // A 64-bit id the legacy string accepts: it must come back out of the export as the same id, not 27 or any other.
+        val big = 4_294_967_323L
+        val source = inMemoryDatabase()
+        source.appSettingsQueries.run {
+            ensureRow()
+            updateMutedGenres("movie:$big:Large")
+        }
+        val backup = exporter(source).exportData()
+
+        val decoded = Json.decodeFromString<MuvissDataExport>(backup)
+        assertEquals(listOf(big), decoded.mutedGenres.filter { it.mediaType == "movie" }.map { it.genreId })
+
+        val fresh = inMemoryDatabase()
+        restorer(fresh).restore(backup)
+        assertTrue(MutedGenreEntry(GenreKey(MediaType.MOVIE, big.toString()), "Large") in MutedGenresStore(fresh).effective())
+    }
+
+    @Test
+    fun `a decision with a genre id beyond Int round-trips through export and restore unchanged`() = runTest {
+        val big = 4_294_967_323L
+        val source = inMemoryDatabase()
+        source.mutedGenreQueries.upsert("movie", big, "Large", deleted = false, isDirty = false, updatedAtEpochMs = 5_000L)
+
+        val fresh = inMemoryDatabase()
+        restorer(fresh).restore(exporter(source).exportData())
+
+        assertTrue(MutedGenreEntry(GenreKey(MediaType.MOVIE, big.toString()), "Large") in MutedGenresStore(fresh).effective())
+        assertEquals(big, fresh.mutedGenreQueries.selectOne("movie", big).executeAsOne().genreId)
+    }
+
+    @Test
     fun `a legacy backup's muted list restores onto a device that never chose`() = runTest {
         val fresh = inMemoryDatabase()
 

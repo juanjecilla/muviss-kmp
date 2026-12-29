@@ -360,7 +360,7 @@ class SqlDelightSettingsRepository(
 
     private fun MutedGenreRow.toExport(): MutedGenreExport = MutedGenreExport(
         mediaType = mediaType,
-        genreId = genreId.toInt(),
+        genreId = genreId,
         name = name,
         deleted = deleted,
         updatedAtEpochMs = updatedAtEpochMs,
