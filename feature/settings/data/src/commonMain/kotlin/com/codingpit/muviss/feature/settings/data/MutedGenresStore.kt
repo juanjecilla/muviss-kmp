@@ -104,9 +104,6 @@ internal class MutedGenresStore(private val database: MuvissDatabase) {
     /** The device's legacy string, parsed and filtered to what can be stored; null when there is no settings row. */
     private suspend fun legacyEntries(): List<MutedGenreEntry>? = database.appSettingsQueries.selectSettings().awaitAsOneOrNull()?.let { usable(MutedGenresCodec.decode(it.mutedGenres)) }
 
-    /** An entry whose genre id is not a number cannot be stored as a decision: it is skipped, not thrown on (ADR 0036). */
-    private fun usable(entries: List<MutedGenreEntry>): List<MutedGenreEntry> = entries.filter { it.key.id.toLongOrNull() != null }
-
     private suspend fun hasChosen(): Boolean = database.mutedGenreChoiceQueries.select().awaitAsOneOrNull() != null
 
     /**
@@ -147,9 +144,14 @@ internal class MutedGenresStore(private val database: MuvissDatabase) {
     companion object {
         /** The effective set from a stored marker and its decisions, for the flows that hold both (the settings flow, the export). */
         fun effectiveOf(choice: MutedGenreChoice?, rows: List<MutedGenre>): List<MutedGenreEntry> = MutedGenresRule.effective(
-            defaults = choice?.let { MutedGenresCodec.decode(it.defaultsAtChoice) } ?: MutedGenresCodec.DEFAULTS,
+            // Filtered as a legacy list is: a marker restored from a backup or pulled from the account is stored as
+            // it came, and a non-numeric id would list a genre that no choice can ever write (#814).
+            defaults = choice?.let { usable(MutedGenresCodec.decode(it.defaultsAtChoice)) } ?: MutedGenresCodec.DEFAULTS,
             decisions = rows.toDecisions(),
         )
+
+        /** An entry whose genre id is not a number cannot be stored as a decision: it is skipped, not thrown on (ADR 0036). */
+        private fun usable(entries: List<MutedGenreEntry>): List<MutedGenreEntry> = entries.filter { it.key.id.toLongOrNull() != null }
 
         /** A row whose media type this build does not know is skipped rather than failing the list, as an unparsable entry is. */
         fun List<MutedGenre>.toDecisions(): List<MutedGenreDecision> = mapNotNull { row ->

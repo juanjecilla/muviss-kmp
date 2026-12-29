@@ -1,5 +1,6 @@
 package com.codingpit.muviss.core.sync
 
+import app.cash.sqldelight.async.coroutines.await
 import com.codingpit.muviss.core.testing.FakeSupabaseServer
 import com.codingpit.muviss.core.testing.inMemoryDatabase
 import kotlinx.coroutines.test.runTest
@@ -9,6 +10,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -35,7 +37,7 @@ class MutedGenresSyncTest {
         database.mutedGenreChoiceQueries.upsert(defaultsAtChoice = DEFAULTS, updatedAtEpochMs = 0L, isDirty = true)
     }
 
-    private fun TestDevice.decision(genreId: Long) = database.mutedGenreQueries.selectOne("tv", genreId).executeAsOneOrNull()
+    private fun TestDevice.decision(genreId: Long, mediaType: String = "tv") = database.mutedGenreQueries.selectOne(mediaType, genreId).executeAsOneOrNull()
 
     private fun accountDecisions(): List<JsonObject> = server.rows("muted_genre", ACCOUNT)
 
@@ -241,6 +243,50 @@ class MutedGenresSyncTest {
 
         assertNull(database.mutedGenreChoiceQueries.select().executeAsOneOrNull())
         assertTrue(database.mutedGenreQueries.selectAll().executeAsList().isEmpty())
+    }
+
+    @Test
+    fun `a_project_without_the_muted_tables_defers_their_rows_and_still_syncs_the_rest`() = runTest {
+        val b = device()
+        b.saveEntry("tmdb:movie:550")
+        b.sync()
+        server.missingTables = setOf("muted_genre_choice", "muted_genre")
+        val a = device()
+        a.choose(mediaType = "movie", genreId = HORROR, name = "Horror", muted = true, at = 1_000L)
+        a.saveEntry("tmdb:movie:603")
+        a.database.appSettingsQueries.ensureRow()
+        a.database.appSettingsQueries.updateThemeStamped("DARK", 1_000L).await()
+
+        val outcome = a.sync()
+
+        assertIs<SyncOutcome.Success>(outcome)
+        assertEquals(2, server.rows("collection_entry", ACCOUNT).size, "the library's push still lands")
+        assertEquals("DARK", server.rows("display_preferences", ACCOUNT).single().text("theme"), "the Display Preferences push still runs")
+        assertTrue(a.database.collectionEntryQueries.selectAll().executeAsList().any { it.mediaId == "tmdb:movie:550" }, "the main pull still runs")
+        assertTrue(a.database.mutedGenreChoiceQueries.select().executeAsOne().isDirty, "the marker waits, never marked sent")
+        assertTrue(a.decision(HORROR, "movie")?.isDirty == true, "the decision waits, never marked sent")
+        val cursors = LocalChangeLog(a.database).loadCursors()
+        assertFalse(SyncTable.MUTED_GENRE_CHOICE in cursors)
+        assertFalse(SyncTable.MUTED_GENRE in cursors)
+
+        server.missingTables = emptySet()
+        assertIs<SyncOutcome.Success>(a.sync())
+
+        assertEquals("1000", accountMarker()?.text("updated_at_epoch_ms"))
+        assertEquals("movie", accountDecision("movie", HORROR)?.text("media_type"))
+        assertFalse(a.database.mutedGenreChoiceQueries.select().executeAsOne().isDirty)
+        assertFalse(a.decision(HORROR, "movie")?.isDirty ?: true)
+    }
+
+    @Test
+    fun `any_other_failure_of_a_muted_push_still_fails_the_cycle`() = runTest {
+        val a = device()
+        a.choose(mediaType = "movie", genreId = HORROR, name = "Horror", muted = true, at = 1_000L)
+        server.failWith(503) { it.isUpsert && it.table == "muted_genre" }
+
+        assertIs<SyncOutcome.Failed>(a.sync())
+
+        assertTrue(a.decision(HORROR, "movie")?.isDirty == true)
     }
 
     private companion object {

@@ -161,4 +161,17 @@ class LegacyMutedGenresRestoreTest {
         assertTrue(custom in MutedGenresStore(device).effective(), "the device's custom mute survives the restore")
         assertEquals(5_000L, device.mutedGenreChoiceQueries.select().executeAsOne().updatedAtEpochMs, "the backup's marker is taken")
     }
+
+    @Test
+    fun `a restored marker with a non-numeric genre id never lists that genre`() = runTest {
+        val source = inMemoryDatabase()
+        source.mutedGenreChoiceQueries.upsert(defaultsAtChoice = "tv:abc:Broken;tv:10767:Talk", updatedAtEpochMs = 5_000L, isDirty = false)
+        val backup = exporter(source).exportData()
+
+        val fresh = inMemoryDatabase()
+        restorer(fresh).restore(backup)
+
+        val listed = MutedGenresStore(fresh).effective()
+        assertEquals(listOf(GenreKey(MediaType.TV, "10767")), listed.map { it.key }, "Broken could never be unmuted, so it is not offered")
+    }
 }

@@ -111,12 +111,14 @@ internal class LocalChangeLog(private val database: MuvissDatabase) {
                 .map { it.toChange() },
             wrap = { SyncChangeSet(mutedGenreChoices = it) },
             push = push,
+            deferWhenMissing = true,
         ) { chunk -> chunk.forEach { database.mutedGenreChoiceQueries.clearDirty(it.updatedAtEpochMs) } }
 
         SyncTable.MUTED_GENRE -> send(
             rows = database.mutedGenreQueries.selectDirty().awaitAsList().map { it.toChange() },
             wrap = { SyncChangeSet(mutedGenres = it) },
             push = push,
+            deferWhenMissing = true,
         ) { chunk -> chunk.forEach { database.mutedGenreQueries.clearDirty(it.mediaType, it.genreId, it.updatedAtEpochMs) } }
     }
 
@@ -195,13 +197,20 @@ internal class LocalChangeLog(private val database: MuvissDatabase) {
         rows: List<T>,
         wrap: (List<T>) -> SyncChangeSet,
         push: suspend (SyncChangeSet) -> Result<Unit>,
+        deferWhenMissing: Boolean = false,
         markPushed: suspend (List<T>) -> Unit,
     ): Int {
-        rows.chunked(PUSH_CHUNK_ROWS).forEach { chunk ->
-            push(wrap(chunk)).getOrThrow()
+        var sent = 0
+        for (chunk in rows.chunked(PUSH_CHUNK_ROWS)) {
+            val result = push(wrap(chunk))
+            // A table the server does not have yet (#814): this chunk and the rest stay dirty for a later cycle,
+            // and the cycle goes on. Never marked pushed, since nothing reached the server.
+            if (deferWhenMissing && result.exceptionOrNull() is SyncTableMissingException) break
+            result.getOrThrow()
             database.transaction { markPushed(chunk) }
+            sent += chunk.size
         }
-        return rows.size
+        return sent
     }
 
     // --- cursors --------------------------------------------------------------
