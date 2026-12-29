@@ -59,6 +59,20 @@ class MutedGenresStoreTest {
     )
 
     @Test
+    fun `the snapshot reads the marker and its decisions as one state, and the effective set follows it`() = runTest {
+        val database = database()
+        val store = MutedGenresStore(database)
+        store.choose(talk.key, talk.name, muted = true, nowEpochMs = 5L)
+
+        val snapshot = store.snapshot()
+
+        assertTrue(snapshot.choice != null, "the first choice writes the marker in the same read")
+        assertEquals(listOf(talk.key), snapshot.rows.map { GenreKey(MediaType.entries.first { t -> t.wireName == it.mediaType }, it.genreId.toString()) })
+        assertEquals(store.effective(), snapshot.effective, "the snapshot and a separate read derive the same set")
+        assertTrue(talk in snapshot.effective, "a muted genre is in the effective set the export and the flow derive")
+    }
+
+    @Test
     fun `a device that never chose keeps the code defaults and gets no marker`() = runTest {
         val database = database()
 

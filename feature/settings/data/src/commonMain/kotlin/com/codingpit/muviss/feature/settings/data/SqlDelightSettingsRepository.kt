@@ -4,8 +4,6 @@ import app.cash.sqldelight.async.coroutines.awaitAsList
 import app.cash.sqldelight.async.coroutines.awaitAsOne
 import app.cash.sqldelight.async.coroutines.awaitAsOneOrNull
 import app.cash.sqldelight.coroutines.asFlow
-import app.cash.sqldelight.coroutines.mapToList
-import app.cash.sqldelight.coroutines.mapToOneOrNull
 import com.codingpit.muviss.core.common.AppClock
 import com.codingpit.muviss.core.common.AppDispatchers
 import com.codingpit.muviss.core.common.AppVersion
@@ -30,8 +28,9 @@ import com.codingpit.muviss.feature.settings.domain.SettingsRepository
 import com.codingpit.muviss.models.GenreKey
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -89,12 +88,17 @@ class SqlDelightSettingsRepository(
      * string (ADR 0036). The legacy string is converted before the first read, so a device with a custom list
      * never shows the defaults for a moment.
      */
-    override fun observeSettings(): Flow<AppSettings> = combine(
-        settingsQueries.selectSettings().asFlow().mapToOneOrNull(dispatchers.io),
-        database.mutedGenreChoiceQueries.select().asFlow().mapToOneOrNull(dispatchers.io),
-        database.mutedGenreQueries.selectAll().asFlow().mapToList(dispatchers.io),
-    ) { row, choice, rows -> row?.toDomain(MutedGenresStore.effectiveOf(choice, rows)) ?: AppSettings() }
+    // The three sources are only triggers: each emission is a fresh read of all of them in one transaction, so a
+    // restore that commits the marker and its decisions together can never show a first emission that mixes the two
+    // (#814). Nothing here reads a source outside that transaction.
+    override fun observeSettings(): Flow<AppSettings> = merge(
+        settingsQueries.selectSettings().asFlow().map { },
+        database.mutedGenreChoiceQueries.select().asFlow().map { },
+        database.mutedGenreQueries.selectAll().asFlow().map { },
+    )
         .onStart { convertLegacyMutedGenres() }
+        .map { readSettings() }
+        .distinctUntilChanged()
 
     // A Display Preference (ADR 0036): the value and the group's stamp are one statement, so they commit together.
     override suspend fun setTheme(theme: AppTheme) = withContext(dispatchers.io) {
@@ -176,7 +180,9 @@ class SqlDelightSettingsRepository(
         // The legacy string is derived from the effective set, not read, so a device that has not converted yet
         // must convert first or its export would show the defaults over its own list.
         convertLegacyMutedGenres()
-        val effective = mutedGenres.effective()
+        // The marker, its decisions and the legacy string derived from them are one read, so the export cannot pair a
+        // legacy string with rows from a later write (#814). The other tables are still read separately, as before.
+        val muted = mutedGenres.snapshot()
         val export = MuvissDataExport(
             formatVersion = MuvissDataExport.CURRENT_FORMAT_VERSION,
             appVersion = appVersion.versionName,
@@ -189,10 +195,10 @@ class SqlDelightSettingsRepository(
             lists = exportQueries.lists.selectAllListsForExport().awaitAsList().map { it.toExport() },
             listEntries = exportQueries.lists.selectAllEntriesForExport().awaitAsList().map { it.toExport() },
             profile = exportQueries.profile.selectProfile().awaitAsOneOrNull()?.toExport(),
-            settings = settingsQueries.selectSettings().awaitAsOneOrNull()?.toExport(effective),
+            settings = settingsQueries.selectSettings().awaitAsOneOrNull()?.toExport(muted.effective),
             tasteProfile = exportQueries.tasteProfile.selectAllIncludingDeleted().awaitAsList().map { it.toExport() },
-            mutedGenreChoice = exportQueries.mutedGenreChoice.select().awaitAsOneOrNull()?.toExport(),
-            mutedGenres = exportQueries.mutedGenres.selectAll().awaitAsList().map { it.toExport() },
+            mutedGenreChoice = muted.choice?.toExport(),
+            mutedGenres = muted.rows.map { it.toExport() },
         )
         json.encodeToString(export)
     }
@@ -200,6 +206,15 @@ class SqlDelightSettingsRepository(
     // `observeSettings()` calls this from `onStart`, which runs in the collector's context. A main-dispatcher
     // collector therefore needs the IO boundary here, not only on the upstream query.
     private suspend fun ensureRow() = withContext(dispatchers.io) { settingsQueries.ensureRow() }
+
+    /** The settings row and the Muted Genres, read in one transaction so the flow never pairs them from different writes (#814). */
+    private suspend fun readSettings(): AppSettings = withContext(dispatchers.io) {
+        database.transactionWithResult {
+            val row = settingsQueries.selectSettings().awaitAsOneOrNull()
+            val muted = mutedGenres.readSnapshot()
+            row?.toDomain(muted.effective) ?: AppSettings()
+        }
+    }
 
     /** Converts this device's legacy Muted Genres string once (ADR 0036). Idempotent, so every entry point may call it. */
     override suspend fun convertLegacyMutedGenres() = withContext(dispatchers.io) {

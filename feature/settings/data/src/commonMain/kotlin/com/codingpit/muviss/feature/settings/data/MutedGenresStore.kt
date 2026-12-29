@@ -23,7 +23,25 @@ import com.codingpit.muviss.models.MediaType
 internal class MutedGenresStore(private val database: MuvissDatabase) {
 
     /** The effective set, as the person sees it, and as the export derives the legacy string from it. */
-    suspend fun effective(): List<MutedGenreEntry> = effectiveOf(database.mutedGenreChoiceQueries.select().awaitAsOneOrNull(), database.mutedGenreQueries.selectAll().awaitAsList())
+    suspend fun effective(): List<MutedGenreEntry> = snapshot().effective
+
+    /**
+     * The marker and its decisions read in one transaction, so no caller pairs a marker with rows from another
+     * write (a backup restore commits both together). Callers that also read other tables wrap [readSnapshot] in
+     * their own transaction instead.
+     */
+    suspend fun snapshot(): Snapshot = database.transactionWithResult { readSnapshot() }
+
+    /** The marker and the decisions, without opening a transaction: only for use inside one. */
+    suspend fun readSnapshot(): Snapshot = Snapshot(
+        choice = database.mutedGenreChoiceQueries.select().awaitAsOneOrNull(),
+        rows = database.mutedGenreQueries.selectAll().awaitAsList(),
+    )
+
+    /** One consistent read of the Muted Genres: the marker (null before any choice) and every decision row. */
+    class Snapshot(val choice: MutedGenreChoice?, val rows: List<MutedGenre>) {
+        val effective: List<MutedGenreEntry> get() = effectiveOf(choice, rows)
+    }
 
     /**
      * One explicit choice (ADR 0036): the marker if the person has not chosen before, with the defaults in force,
