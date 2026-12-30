@@ -131,13 +131,41 @@ http_call() {
   case "$HTTP_CODE" in 2??) return 0 ;; *) return 1 ;; esac
 }
 
+# Tables the app's authenticated role may not DELETE from: display_preferences and
+# muted_genre_choice (one row per account, no tombstone) and muted_genre (soft delete,
+# the `deleted` column). The migrations grant them select, insert and update only (#1495,
+# #814), so a probe row there cannot be removed with the device's token. Only the local
+# stack's throwaway account writes them, so only the service role removes them, and only
+# on the local stack: a hosted project never gets a probe row in these tables.
+no_app_delete() {
+  case $1 in display_preferences|muted_genre_choice|muted_genre) return 0 ;; *) return 1 ;; esac
+}
+
 # Deletes probe rows and says so only on a verified 2xx. $1 is the table's REST
 # URL, $2 the PostgREST filter that selects exactly the probe rows. Needs ANON and
 # TOKEN in the caller. Prints the table and filter, never the host or the keys,
 # so the message is enough to run the DELETE by hand.
 probe_cleanup() {
-  local rest=$1 filter=$2 table
+  local rest=$1 filter=$2 table svc
   table=${rest##*/}
+  if no_app_delete "$table"; then
+    if ! local_target; then
+      echo "  CLEANUP REFUSED: $table has no DELETE grant for the app, and a hosted probe row is never written there. Remove it by hand." >&2
+      return 1
+    fi
+    svc=$(local_status SERVICE_ROLE_KEY) || {
+      echo "  CLEANUP FAILED: no service role key on the local stack, so $table is not cleaned." >&2
+      echo "  retry with: DELETE $table where $filter" >&2
+      return 1
+    }
+    if http_call -X DELETE "$rest?$filter" -H "apikey: $svc" -H "Authorization: Bearer $svc"; then
+      echo "  cleaned up: $table where $filter"
+      return 0
+    fi
+    echo "  CLEANUP FAILED (HTTP $HTTP_CODE): probe rows may remain in $table." >&2
+    echo "  retry with: DELETE $table where $filter" >&2
+    return 1
+  fi
   if http_call -X DELETE "$rest?$filter" -H "apikey: $ANON" -H "Authorization: Bearer $TOKEN"; then
     echo "  cleaned up: $table where $filter"
   else

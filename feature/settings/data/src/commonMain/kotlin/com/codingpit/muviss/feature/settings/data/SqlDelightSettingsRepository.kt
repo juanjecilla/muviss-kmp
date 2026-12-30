@@ -4,7 +4,6 @@ import app.cash.sqldelight.async.coroutines.awaitAsList
 import app.cash.sqldelight.async.coroutines.awaitAsOne
 import app.cash.sqldelight.async.coroutines.awaitAsOneOrNull
 import app.cash.sqldelight.coroutines.asFlow
-import app.cash.sqldelight.coroutines.mapToOneOrNull
 import com.codingpit.muviss.core.common.AppClock
 import com.codingpit.muviss.core.common.AppDispatchers
 import com.codingpit.muviss.core.common.AppVersion
@@ -18,6 +17,7 @@ import com.codingpit.muviss.core.database.MutedGenreChoiceQueries
 import com.codingpit.muviss.core.database.MutedGenreQueries
 import com.codingpit.muviss.core.database.MuvissDatabase
 import com.codingpit.muviss.core.database.ProfileQueries
+import com.codingpit.muviss.core.database.SelectSettingsWithMutedGenres
 import com.codingpit.muviss.core.database.TasteProfileQueries
 import com.codingpit.muviss.core.database.TriageDecisionQueries
 import com.codingpit.muviss.core.database.TriageSnoozeQueries
@@ -29,6 +29,7 @@ import com.codingpit.muviss.feature.settings.domain.SettingsRepository
 import com.codingpit.muviss.models.GenreKey
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.sync.Mutex
@@ -63,43 +64,55 @@ import com.codingpit.muviss.core.database.TriageSnooze as TriageSnoozeRow
  * uses `awaitAsList()` (from `async-extensions`) rather than
  * `executeAsList()` because the latter assumes a synchronous driver and
  * throws on web's async one — see `DatabaseFactory.web.kt`.
+ *
+ * [database] is here for the Muted Genres writes, which must run in one transaction with the marker they gate
+ * (ADR 0036, #644), and for the settings flow, which combines the marker and the decisions with the row.
  */
+@Suppress("LongParameterList") // a composition root for the settings table and its export: each query group is a named input
 class SqlDelightSettingsRepository(
     private val settingsQueries: AppSettingsQueries,
     private val exportQueries: ExportQueries,
     private val dispatchers: AppDispatchers,
     private val clock: AppClock,
     private val appVersion: AppVersion,
+    private val database: MuvissDatabase,
     private val deviceBackupWrites: DeviceBackupWrites = DeviceBackupWrites(),
 ) : SettingsRepository {
 
     private val json = Json { prettyPrint = true }
     private val mutedGenresLock = Mutex()
+    private val mutedGenres = MutedGenresStore(database)
 
-    /** The column and the OS exclusion change together, so two overlapping toggles (Settings, onboarding) never interleave. */
-
-    override fun observeSettings(): Flow<AppSettings> = settingsQueries.selectSettings()
+    /**
+     * The settings, with the Muted Genres as the person sees them: the marker and its decisions, not the legacy
+     * string (ADR 0036). The legacy string is converted before the first read, so a device with a custom list
+     * never shows the defaults for a moment.
+     */
+    // One query over the row, the marker and the decisions, listening to all three tables: a single SELECT is one
+    // snapshot, so a restore that commits the marker and its decisions together can never show an emission that
+    // mixes the two (#814), and no re-emission takes a transaction, which on desktop is a write lock (#2030).
+    override fun observeSettings(): Flow<AppSettings> = settingsQueries.selectSettingsWithMutedGenres()
         .asFlow()
-        .mapToOneOrNull(dispatchers.io)
-        .onStart { ensureRow() }
-        .map { row -> row?.toDomain() ?: AppSettings() }
+        .onStart { convertLegacyMutedGenres() }
+        .map { readSettings() }
+        .distinctUntilChanged()
 
     // A Display Preference (ADR 0036): the value and the group's stamp are one statement, so they commit together.
     override suspend fun setTheme(theme: AppTheme) = withContext(dispatchers.io) {
         ensureRow()
-        settingsQueries.updateThemeStamped(theme.name, clock.nowEpochMs())
+        settingsQueries.updateThemeStamped(theme.name, clock.nowEpochMs()).await()
         Unit
     }
 
     override suspend fun setLanguage(language: String) = withContext(dispatchers.io) {
         ensureRow()
-        settingsQueries.updateLanguageStamped(language, clock.nowEpochMs())
+        settingsQueries.updateLanguageStamped(language, clock.nowEpochMs()).await()
         Unit
     }
 
     override suspend fun setRegion(region: String) = withContext(dispatchers.io) {
         ensureRow()
-        settingsQueries.updateRegionStamped(region, clock.nowEpochMs())
+        settingsQueries.updateRegionStamped(region, clock.nowEpochMs()).await()
         Unit
     }
 
@@ -115,6 +128,7 @@ class SqlDelightSettingsRepository(
         Unit
     }
 
+    // The column and the OS exclusion change together, so two overlapping toggles (Settings, onboarding) never interleave.
     // NonCancellable: the caller is a view model's scope, and leaving Settings (or the introduction) clears it.
     // A backup choice the person made must still land, column and OS exclusion together, once it has started.
     override suspend fun setDeviceBackupEnabled(enabled: Boolean) {
@@ -145,23 +159,27 @@ class SqlDelightSettingsRepository(
     }
 
     override suspend fun setGenreMuted(key: GenreKey, name: String, muted: Boolean) = withContext(dispatchers.io) {
-        // Read-modify-write on one column: serialized so two quick taps cannot drop one of them.
+        convertLegacyMutedGenres()
+        // Two quick taps write two decisions; the lock keeps the marker check and its write from interleaving.
         mutedGenresLock.withLock {
-            ensureRow()
-            val current = MutedGenresCodec.decode(settingsQueries.selectSettings().awaitAsOne().mutedGenres)
-            val updated = current.filterNot { it.key == key } + if (muted) listOf(MutedGenreEntry(key, name)) else emptyList()
-            settingsQueries.updateMutedGenres(MutedGenresCodec.encode(updated))
+            mutedGenres.choose(key, name, muted, clock.nowEpochMs())
         }
         Unit
     }
 
     override suspend fun setMutedGenresInSearch(enabled: Boolean) = withContext(dispatchers.io) {
         ensureRow()
-        settingsQueries.updateMutedGenresInSearchStamped(enabled, clock.nowEpochMs())
+        settingsQueries.updateMutedGenresInSearchStamped(enabled, clock.nowEpochMs()).await()
         Unit
     }
 
     override suspend fun exportData(): String = withContext(dispatchers.io) {
+        // The legacy string is derived from the effective set, not read, so a device that has not converted yet
+        // must convert first or its export would show the defaults over its own list.
+        convertLegacyMutedGenres()
+        // The marker, its decisions and the legacy string derived from them are one read, so the export cannot pair a
+        // legacy string with rows from a later write (#814). The other tables are still read separately, as before.
+        val muted = mutedGenres.snapshot()
         val export = MuvissDataExport(
             formatVersion = MuvissDataExport.CURRENT_FORMAT_VERSION,
             appVersion = appVersion.versionName,
@@ -174,10 +192,10 @@ class SqlDelightSettingsRepository(
             lists = exportQueries.lists.selectAllListsForExport().awaitAsList().map { it.toExport() },
             listEntries = exportQueries.lists.selectAllEntriesForExport().awaitAsList().map { it.toExport() },
             profile = exportQueries.profile.selectProfile().awaitAsOneOrNull()?.toExport(),
-            settings = settingsQueries.selectSettings().awaitAsOneOrNull()?.toExport(),
+            settings = settingsQueries.selectSettings().awaitAsOneOrNull()?.toExport(muted.effective),
             tasteProfile = exportQueries.tasteProfile.selectAllIncludingDeleted().awaitAsList().map { it.toExport() },
-            mutedGenreChoice = exportQueries.mutedGenreChoice.select().awaitAsOneOrNull()?.toExport(),
-            mutedGenres = exportQueries.mutedGenres.selectAll().awaitAsList().map { it.toExport() },
+            mutedGenreChoice = muted.choice?.toExport(),
+            mutedGenres = muted.rows.map { it.toExport() },
         )
         json.encodeToString(export)
     }
@@ -186,15 +204,39 @@ class SqlDelightSettingsRepository(
     // collector therefore needs the IO boundary here, not only on the upstream query.
     private suspend fun ensureRow() = withContext(dispatchers.io) { settingsQueries.ensureRow() }
 
+    /**
+     * The settings row and the Muted Genres from one statement, so the flow never pairs them from different writes
+     * (#814). Read only: a transaction here would run on every re-emission, idle ones included (#2030).
+     */
+    private suspend fun readSettings(): AppSettings = withContext(dispatchers.io) {
+        val rows = settingsQueries.selectSettingsWithMutedGenres().awaitAsList()
+        val first = rows.firstOrNull() ?: return@withContext AppSettings()
+        val decisions = rows.mapNotNull { row ->
+            val mediaType = row.genreMediaType ?: return@mapNotNull null
+            val genreId = row.genreId ?: return@mapNotNull null
+            MutedGenresStore.decisionOf(mediaType, genreId, row.genreName.orEmpty(), row.genreDeleted ?: false)
+        }
+        first.toDomain(MutedGenresStore.effectiveOf(first.choiceDefaultsAtChoice, decisions))
+    }
+
+    /** Converts this device's legacy Muted Genres string once (ADR 0036). Idempotent, so every entry point may call it. */
+    override suspend fun convertLegacyMutedGenres() = withContext(dispatchers.io) {
+        mutedGenresLock.withLock {
+            ensureRow()
+            // The store reads the legacy string itself, inside the transaction that converts it (#814).
+            mutedGenres.convertLegacy()
+        }
+    }
+
     // A restored backup from a newer build can store a theme this one does not know; it is kept
     // as is (a later build reads it again) and shown as the system theme meanwhile, never thrown.
-    private fun AppSettingsRow.toDomain(): AppSettings = AppSettings(
+    private fun SelectSettingsWithMutedGenres.toDomain(effectiveMutedGenres: List<MutedGenreEntry>): AppSettings = AppSettings(
         theme = AppTheme.entries.firstOrNull { it.name == theme } ?: AppTheme.SYSTEM,
         language = language,
         region = region,
         notificationsEnabled = notificationsEnabled,
         crashReportsEnabled = crashReportsEnabled,
-        mutedGenres = MutedGenresCodec.decode(mutedGenres),
+        mutedGenres = effectiveMutedGenres,
         mutedGenresInSearch = mutedGenresInSearch,
         deviceBackupEnabled = deviceBackupEnabled,
     )
@@ -295,7 +337,8 @@ class SqlDelightSettingsRepository(
         deleted = deleted,
     )
 
-    private fun AppSettingsRow.toExport(): SettingsExport = SettingsExport(
+    /** The legacy string a build without decisions reads, derived from the effective set (ADR 0036): the column itself is dead. */
+    private fun AppSettingsRow.toExport(effectiveMutedGenres: List<MutedGenreEntry>): SettingsExport = SettingsExport(
         theme = theme,
         language = language,
         region = region,
@@ -305,7 +348,7 @@ class SqlDelightSettingsRepository(
         triageControlScheme = triageControlScheme,
         triageSnoozePeriod = triageSnoozePeriod,
         triageSnoozePlacement = triageSnoozePlacement,
-        mutedGenres = mutedGenres,
+        mutedGenres = MutedGenresCodec.encode(effectiveMutedGenres),
         mutedGenresInSearch = mutedGenresInSearch,
         displayPreferencesUpdatedAtEpochMs = displayPreferencesUpdatedAtEpochMs,
     )
@@ -317,7 +360,7 @@ class SqlDelightSettingsRepository(
 
     private fun MutedGenreRow.toExport(): MutedGenreExport = MutedGenreExport(
         mediaType = mediaType,
-        genreId = genreId.toInt(),
+        genreId = genreId,
         name = name,
         deleted = deleted,
         updatedAtEpochMs = updatedAtEpochMs,

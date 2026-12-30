@@ -91,6 +91,14 @@ class SentryJsInitTest {
     }
 
     @Test
+    fun an_exception_type_and_its_frame_urls_are_scrubbed() {
+        assertEquals(
+            """{"exception":{"values":[{"type":"token=[redacted]","value":"v","stacktrace":{"frames":[{"filename":"https://h/a.js?api_key=[redacted]","abs_path":"https://h/a.js?token=[redacted]","lineno":3},{"lineno":4}]}}]}}""",
+            eventSentFor("""{"exception":{"values":[{"type":"token=x","value":"v","stacktrace":{"frames":[{"filename":"https://h/a.js?api_key=k","abs_path":"https://h/a.js?token=t","lineno":3},{"lineno":4}]}}]}}"""),
+        )
+    }
+
+    @Test
     fun a_retained_breadcrumb_is_scrubbed_again_when_the_event_leaves() {
         assertEquals(
             """{"breadcrumbs":[{"message":"token=[redacted]"}]}""",
@@ -129,6 +137,14 @@ class SentryJsInitTest {
     }
 
     @Test
+    fun an_error_with_object_valued_fields_is_an_isolated_scrubbed_copy() {
+        assertEquals(
+            """{"name":{"s":"token=[redacted]"},"message":{"s":"token=[redacted]"},"stack":{"s":"token=[redacted]"}}""",
+            errorWithObjectFieldsCopiedThenMutated(),
+        )
+    }
+
+    @Test
     fun map_and_set_entries_are_scrubbed() {
         assertEquals("""[[["k","token=[redacted]"]],["token=[redacted]"]]""", scrubbedCopyOf("""[new Map([["k", "token=x"]]), new Set(["token=x"])]"""))
     }
@@ -156,6 +172,34 @@ class SentryJsInitTest {
     @Test
     fun throwing_getter_is_marked_and_the_rest_is_scrubbed() {
         assertEquals("""{"g":"[Unreadable]","s":"token=[redacted]"}""", scrubbedCopyOf("""({get g() { throw new Error("boom"); }, s: "token=x"})"""))
+    }
+
+    @Test
+    fun error_fields_from_getters_that_build_error_trees_stay_within_the_node_budget() {
+        val (reads, copy) = errorGetterTreeReadsAndCopy().split(" ", limit = 2)
+        assertTrue(reads.toInt() <= 10_000, "getters were read $reads times")
+        assertTrue(copy.contains("[Truncated]"))
+    }
+
+    @Test
+    fun error_own_fields_are_charged_to_the_node_budget_once() {
+        // Node 10000 is the last one the budget allows. The Error's name/message/stack cost 3 charges through
+        // the forEach, and must not cost 3 more in the for...in loop, or the loop would append a [Truncated] key
+        // to an error whose every field was copied.
+        val copy = scrubbedCopyOf(
+            """(function () {
+                var e = new Error("m");
+                ["name", "message", "stack"].forEach(function (k) {
+                    Object.defineProperty(e, k, { value: k === "name" ? "N" : (k === "message" ? "m" : "S"), enumerable: true, writable: true, configurable: true });
+                });
+                var pad = [];
+                for (var i = 0; i < 9993; i++) pad.push(0);
+                return {pad: pad, err: e};
+            })()""",
+        )
+
+        assertTrue(copy.contains("\"message\":\"m\""))
+        assertFalse(copy.contains("[Truncated]"))
     }
 
     @Test
@@ -223,6 +267,38 @@ class SentryJsInitTest {
     @Test
     fun an_object_key_is_scrubbed_as_well_as_its_value() {
         assertEquals("""{"token=[redacted]":1}""", scrubbedCopyOf("""({"token=x": 1})"""))
+    }
+
+    @Test
+    fun colliding_object_keys_keep_every_entry_with_a_suffix_on_the_later_ones() {
+        assertEquals(
+            """{"token=[redacted]":1,"token=[redacted] #2":2,"token=[redacted] #3":3}""",
+            scrubbedCopyOf("""({"token=a": 1, "token=b": 2, "token=c": 3})"""),
+        )
+    }
+
+    @Test
+    fun a_natural_suffix_is_never_handed_out_twice_in_an_object() {
+        assertEquals(
+            """{"token=[redacted]":1,"token=[redacted] #2":2,"token=[redacted] #3":3}""",
+            scrubbedCopyOf("""({"token=a": 1, "token=[redacted] #2": 2, "token=b": 3})"""),
+        )
+    }
+
+    @Test
+    fun colliding_mechanism_data_keys_keep_both_entries() {
+        assertEquals(
+            """{"exception":{"values":[{"mechanism":{"data":{"token=[redacted]":1,"token=[redacted] #2":2}}}]}}""",
+            eventSentFor("""{"exception":{"values":[{"mechanism":{"data":{"token=a":1,"token=b":2}}}]}}"""),
+        )
+    }
+
+    @Test
+    fun colliding_tag_keys_keep_both_values() {
+        assertEquals(
+            """{"tags":{"token=[redacted]":"first","token=[redacted] #2":"second"}}""",
+            eventSentFor("""{"tags":{"token=a":"first","token=b":"second"}}"""),
+        )
     }
 
     @Test
@@ -308,6 +384,36 @@ private fun scrubbedErrorMessage(): String = js(
         var e = new Error("token=x");
         var r = window.muvissSentryOptions.beforeBreadcrumb({ message: "m", data: { arguments: [e] } });
         return r.data.arguments[0].message;
+    })()""",
+)
+
+@Suppress("UnusedParameter")
+private fun errorWithObjectFieldsCopiedThenMutated(): String = js(
+    """(function () {
+        var e = new Error("m");
+        e.name = { s: "token=x" };
+        e.message = { s: "token=x" };
+        e.stack = { s: "token=x" };
+        var r = window.muvissSentryOptions.beforeBreadcrumb({ message: "m", data: { arguments: [e] } });
+        e.name.s = "plain"; e.message.s = "plain"; e.stack.s = "plain";
+        return JSON.stringify(r.data.arguments[0]);
+    })()""",
+)
+
+@Suppress("UnusedParameter")
+private fun errorGetterTreeReadsAndCopy(): String = js(
+    """(function () {
+        var reads = 0;
+        function tree() {
+            var e = new Error();
+            e.stack = "";
+            ["name", "message", "stack"].forEach(function (k) {
+                Object.defineProperty(e, k, { configurable: true, get: function () { reads++; return tree(); } });
+            });
+            return e;
+        }
+        var r = window.muvissSentryOptions.beforeBreadcrumb({ message: "m", data: { arguments: [tree()] } });
+        return reads + " " + JSON.stringify(r.data.arguments[0]);
     })()""",
 )
 

@@ -239,7 +239,7 @@ data class MutedGenreChoiceExport(
 @Serializable
 data class MutedGenreExport(
     val mediaType: String,
-    val genreId: Int,
+    val genreId: Long,
     val name: String,
     val deleted: Boolean = false,
     val updatedAtEpochMs: Long,
