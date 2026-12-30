@@ -24,8 +24,8 @@ import com.codingpit.muviss.feature.search.ui.generated.resources.Res
 import com.codingpit.muviss.feature.search.ui.generated.resources.error_generic
 import com.codingpit.muviss.feature.settings.api.GenreMuting
 import com.codingpit.muviss.feature.settings.api.SettingsApi
+import com.codingpit.muviss.feature.settings.api.TasteChoices
 import com.codingpit.muviss.feature.settings.api.TasteItem
-import com.codingpit.muviss.feature.settings.api.TasteKind
 import com.codingpit.muviss.feature.triage.api.TriageApi
 import com.codingpit.muviss.models.Genre
 import com.codingpit.muviss.models.MediaId
@@ -262,7 +262,7 @@ class SearchViewModel(
             .launchInReporting(viewModelScope)
         // "On my services" (#1136): the chip and the shelf follow the Taste Profile's services, whenever they change.
         tasteItems
-            .map { items -> items.filter { it.kind == TasteKind.SERVICE }.mapNotNullTo(linkedSetOf()) { it.value.toIntOrNull() } }
+            .map(TasteChoices::serviceIds)
             .distinctUntilChanged()
             .onEach { ids ->
                 services = ids
