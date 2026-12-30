@@ -58,7 +58,7 @@ These are starting values, labelled as such, to be tuned on real use, like the r
 
 - Suggestions appear in **Settings > Muted Genres**, as a short list above the genre list. Each row names the genre, the evidence count and the window, and has **Mute** and **Not now** (the latter is the tombstone above). Nothing changes until Mute is tapped.
 - Every Muted Genre already has an unmute control, so reversal exists without a new screen.
-- There is **no** learned-weight screen, because there are no weights. The reset for suggestions is "Forget my picks", which tombstones the `pickOutcome` rows this device holds and clears suggestion dismissals. It does not reach outcomes another device recorded and has not yet synced; see open question 9. It sits next to Delete all data's explanation, not inside it. Where suggestion dismissals are stored is open question 10.
+- There is **no** learned-weight screen, because there are no weights. The reset for suggestions is "Forget my picks", which tombstones the `pickOutcome` rows this device holds and clears suggestion dismissals. It does not reach outcomes another device recorded and has not yet synced: once that device syncs, those outcomes count again. This stays true until open question 9 is decided (#1933); see open question 9. It sits next to Delete all data's explanation, not inside it. Where suggestion dismissals are stored is open question 10.
 - Each Next Pick's reason text stays the existing one. A mute can make a title disappear; the Muted Genres screen names the genre, so the disappearance is explained.
 
 ## Interaction with Muted Genres and Taste Profile
