@@ -22,9 +22,18 @@ Deletes are **soft**, like `episodePlay` (ADR 0013), and every read filters `del
 
 ### Why the row carries the whole card
 
-`MetadataProvider` has no `summary(id)` — only `details(id)`, which for a show costs `1 + ceil(seasons / 20)` requests and deliberately bypasses `HttpCache`. Rehydrating a due batch through it would be the most expensive read in the app. So `title`, `year`, `posterUrl` and `overview` travel with the Snooze, following `collectionEntry`'s snapshot precedent.
+The card is stored so a Snooze renders offline, and so a failed refresh has something honest to show. It was first stored because `MetadataProvider` had no `summary(id)`, only `details(id)`, which for a show costs `1 + ceil(seasons / 20)` requests.
 
-The accepted cost: `overview` is frozen in whatever TMDB language was active when the title was snoozed.
+`summary(id)` now exists (EPIC 54, #1132). A due Snooze refreshes its card through it when it re-enters the deck (#1137): at most `MAX_SNOOZES_PER_BATCH` lookups per refill, all in flight under one two-second budget. A lookup that fails or is still pending when the budget ends keeps the stored card, and the deck is never held for longer than the budget.
+
+The refreshed card is written with `refreshCard`, which is a snapshot write: it neither stamps `updatedAtEpochMs` nor sets `isDirty`. A refreshed card is not a decision the person made, so it must not beat another device's newer copy in last-write-wins.
+
+Two limits are accepted (#1278, owner decision 2026-12-05), not open problems:
+
+- **The deck open may wait up to two seconds** for the refresh. The refresh runs inside `open()` rather than in the background, so a slow network delays the first batch by at most the budget. A background refresh was judged not worth the extra plumbing for a bounded, rare wait.
+- **Only the first `MAX_SNOOZES_PER_BATCH` due Snoozes, in due order, are refreshed per refill.** Under `FIRST` or `LAST` placement a batch can show more due cards than that. The ones past the head keep their stored card. The head does not advance by itself: a due Snooze the person leaves unacted stays at the head, so a Snooze further down the list can keep its stored card for as long as the ones ahead of it stay due. It is refreshed on a refill after those ahead of it leave the due list.
+
+The consequence: `overview` is frozen in the language active when the title was snoozed until the title reaches the refresh head. Once it is there and TMDB answers, the card is in the active language. Until then, and whenever the lookup fails or is still pending at its deadline, the stored copy is what the deck shows. Each lookup has its own deadline, so a slow title does not discard a sibling's fresh card.
 
 ### Why due snoozes are a second source, interleaved
 
