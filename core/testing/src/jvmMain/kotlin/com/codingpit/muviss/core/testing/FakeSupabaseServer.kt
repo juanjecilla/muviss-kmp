@@ -676,8 +676,10 @@ class FakeSupabaseServer(
 
     /** `discard_later_choice()` (#813): true when [candidate] is the later marker, so the stored one stays. */
     private fun laterChoice(candidate: Map<String, JsonElement>, existing: Map<String, JsonElement>): Boolean {
-        val stamp = choiceKey(candidate.updatedAt())
-        val storedStamp = choiceKey(existing.updatedAt())
+        val stamp = candidate.updatedAt()
+        val storedStamp = existing.updatedAt()
+        // Zero-ness first: a legacy conversion (stamp 0, undated) is later than every dated stamp (ADR 0036, #813).
+        if ((stamp == 0L) != (storedStamp == 0L)) return stamp == 0L
         if (stamp != storedStamp) return stamp > storedStamp
         val defaults = (candidate.getValue(DEFAULTS_AT_CHOICE) as JsonPrimitive).content.encodeToByteArray()
         val stored = (existing.getValue(DEFAULTS_AT_CHOICE) as JsonPrimitive).content.encodeToByteArray()
@@ -687,9 +689,6 @@ class FakeSupabaseServer(
         }
         return defaults.size > stored.size
     }
-
-    /** A legacy conversion's stamp `0` is undated, so it sorts after every real stamp (ADR 0036, #813). */
-    private fun choiceKey(stamp: Long): Long = if (stamp == 0L) Long.MAX_VALUE else stamp
 
     private fun clamp(row: MutableMap<String, JsonElement>) {
         // episode_play (#1709 r8): a removal by the person that names no removal time takes its stamp as that time

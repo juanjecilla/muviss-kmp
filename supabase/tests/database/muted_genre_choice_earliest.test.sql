@@ -3,7 +3,7 @@
 -- sync tests do.
 begin;
 
-select plan(11);
+select plan(13);
 
 select has_trigger('public', 'muted_genre_choice', 'muted_genre_choice_lww', 'the marker has the earliest-choice trigger');
 
@@ -66,6 +66,17 @@ select ok(
     and split_part(pg_temp.stored(), '|', 3)::bigint > current_setting('test.seq')::bigint,
   'an accepted earlier write takes a new server_seq'
 );
+
+-- A legacy marker with nothing dated beside it, then a dated choice far in the future whose snapshot sorts after the
+-- legacy one. Stamp 0 is later than every dated stamp whatever the snapshot, so the dated choice wins. The stamp is
+-- clamped to the ceiling first, so this is a dated write that is never the legacy value.
+reset role;
+delete from public.muted_genre_choice;
+set local role authenticated;
+select pg_temp.push_choice('tv:10800:Legacy', 0);
+select is(split_part(pg_temp.stored(), '|', 2), 'tv:10800:Legacy', 'a legacy marker is stored when nothing dated is beside it');
+select pg_temp.push_choice('tv:99999:Zed', 9223372036854775807);
+select is(split_part(pg_temp.stored(), '|', 2), 'tv:99999:Zed', 'a far-future dated choice beats a legacy marker, whatever its snapshot');
 
 reset role;
 select * from finish();

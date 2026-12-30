@@ -366,6 +366,23 @@ class MutedGenresSyncTest {
     }
 
     @Test
+    fun `a_dated_choice_with_a_lexically_greater_snapshot_beats_a_legacy_marker_even_at_the_largest_stamp`() = runTest {
+        // #813 review: stamp 0 must not share an order key with a dated stamp. A dated choice at Long.MAX_VALUE with
+        // the lexically greater snapshot still beats the legacy marker, in either order; the server clamps the stamp.
+        val a = device()
+        a.convertedMarker(defaults = DEFAULTS)
+        a.sync()
+        val b = device()
+        b.chooseUnder(DEFAULTS_NEWER, at = Long.MAX_VALUE)
+        b.sync()
+        a.sync()
+
+        assertEquals(DEFAULTS_NEWER, accountMarker()?.text("defaults_at_choice"), "the dated choice beat the legacy marker")
+        assertEquals(DEFAULTS_NEWER, a.marker()?.defaultsAtChoice)
+        assertEquals(DEFAULTS_NEWER, b.marker()?.defaultsAtChoice)
+    }
+
+    @Test
     fun `two_legacy_markers_stamped_zero_resolve_to_the_same_snapshot_on_every_device`() = runTest {
         // Two devices converted different legacy lists, both stamped 0. The tie-break is the snapshot itself, so
         // the account and both devices agree on one of them whichever pushes first.

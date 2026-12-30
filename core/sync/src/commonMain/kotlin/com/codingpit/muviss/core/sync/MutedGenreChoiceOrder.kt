@@ -18,13 +18,23 @@ object MutedGenreChoiceOrder {
 
     /** True when a marker stamped [stamp] under [defaults] is the earlier choice than one stamped [otherStamp] under [otherDefaults]. */
     fun isEarlier(stamp: Long, defaults: String, otherStamp: Long, otherDefaults: String): Boolean {
-        val key = orderKey(stamp)
-        val otherKey = orderKey(otherStamp)
-        return if (key != otherKey) key < otherKey else compareUtf8(defaults, otherDefaults) < 0
-    }
+        val legacy = stamp == 0L
+        val otherLegacy = otherStamp == 0L
+        return when {
+            // Two undated legacy conversions: the snapshot decides.
+            legacy && otherLegacy -> compareUtf8(defaults, otherDefaults) < 0
 
-    /** `0` (a legacy conversion, undated) sorts after every real stamp. Mirrored by `discard_later_choice()`. */
-    private fun orderKey(stamp: Long): Long = if (stamp == 0L) Long.MAX_VALUE else stamp
+            // A legacy conversion is never earlier than a dated choice, whatever its snapshot.
+            legacy -> false
+
+            otherLegacy -> true
+
+            // Two dated choices: the earlier stamp, then the snapshot on a tie.
+            stamp != otherStamp -> stamp < otherStamp
+
+            else -> compareUtf8(defaults, otherDefaults) < 0
+        }
+    }
 
     private fun compareUtf8(a: String, b: String): Int {
         val x = a.encodeToByteArray()
