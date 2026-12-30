@@ -32,7 +32,9 @@ FROM mutedGenreChoice
 WHERE id = 0 AND isDirty = 1;
 
 clearDirty:
-UPDATE mutedGenreChoice SET isDirty = 0 WHERE id = 0 AND updatedAtEpochMs = :updatedAtEpochMs;
+-- Matches the snapshot as well as the stamp: a backup restore can commit a different marker under the same stamp
+-- while the push is in flight, and that one must stay dirty until the server has it (#813).
+UPDATE mutedGenreChoice SET isDirty = 0 WHERE id = 0 AND updatedAtEpochMs = :updatedAtEpochMs AND defaultsAtChoice = :defaultsAtChoice;
 
 -- Owner adoption: the marker is dirty as any row is, if the person has chosen (ADR 0036).
 markAllDirty:

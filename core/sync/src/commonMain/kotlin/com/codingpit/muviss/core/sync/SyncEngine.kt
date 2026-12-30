@@ -382,9 +382,9 @@ class SyncEngine(
         // merged with the account's copy before it is sent, so a device that has never seen the account
         // cannot push its defaults over the account's values.
         val displayPreferences = planDisplayPreferencesPush(userId)
-        // The Muted Genres marker is read first too, but it is an ordinary last-write-wins row: its copy is
-        // applied as any pull applies it, and the marker then goes out with the ordinary push (#644), but only
-        // the version read here: one written after this read waits for the next cycle.
+        // The Muted Genres marker is read first too, but never merged: its copy is applied as any pull applies
+        // it, under the earliest-choice order (#813), and the marker then goes out with the ordinary push (#644),
+        // but only the version read here: one written after this read waits for the next cycle.
         val mutedGenreChoiceStamp = pullDirtyMutedGenreChoice(userId)
         // Asked again after those reads, which wait on the network: nothing is pushed once the switch is
         // off (#1158) or another account has signed in meanwhile (#801).
@@ -507,8 +507,8 @@ class SyncEngine(
     /**
      * Reads the account's Muted Genres marker before the push when this device's marker is dirty (ADR 0036,
      * #644), so a device that has never seen the account cannot push the defaults it chose under over the
-     * account's. The marker is last-write-wins like any row: the page is applied by [RemoteApplier], and the
-     * main push then sends the marker only if it is still dirty and still the version read here.
+     * account's. The page is applied by [RemoteApplier], where the earliest choice wins (#813, [MutedGenreChoiceOrder]),
+     * and the main push then sends the marker only if it is still dirty and still the version read here.
      *
      * Returns the stamp of the dirty marker it read, or null when there was none: the only marker version the
      * push may send. A marker written after this read has not been reconciled with the account's, so it stays
