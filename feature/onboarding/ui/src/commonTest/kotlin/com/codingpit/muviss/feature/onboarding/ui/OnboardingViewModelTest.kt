@@ -7,6 +7,8 @@ import com.codingpit.muviss.core.designsystem.component.TmdbKeyProblem
 import com.codingpit.muviss.core.testing.FakeFeatureFlags
 import com.codingpit.muviss.feature.settings.api.SaveTmdbKeyResult
 import com.codingpit.muviss.feature.settings.api.TasteChoices
+import com.codingpit.muviss.feature.settings.api.TasteItem
+import com.codingpit.muviss.feature.settings.api.TasteKind
 import com.codingpit.muviss.feature.settings.api.TmdbDataSource
 import com.codingpit.muviss.models.MediaId
 import com.codingpit.muviss.models.MediaSummary
@@ -79,6 +81,30 @@ class OnboardingViewModelTest {
         assertEquals(listOf(netflix to true, netflix to false), taste.writes)
         assertFalse(netflix.id in vm.state.value.likedTaste)
         assertTrue(movies.id in vm.state.value.likedTaste)
+    }
+
+    @Test
+    fun a_saved_service_outside_the_fixed_list_is_offered_and_can_be_unliked() = runTest {
+        // Paramount+ was saved as 531 before the US list moved it to 2303 (#1285). The replayed page must still show it.
+        val legacy = TasteItem(TasteKind.SERVICE, "531", "Paramount+")
+        taste.liked.value = listOf(legacy)
+        val vm = viewModel()
+
+        assertEquals(setOf("SERVICE:531"), vm.state.value.likedTaste)
+        assertEquals(listOf(legacy), vm.state.value.savedServices)
+        assertFalse(TasteChoices.services.any { it.id == legacy.id }, "the fixed list is unchanged by a saved choice")
+
+        vm.onTasteToggled(legacy, liked = false)
+        assertEquals(listOf(legacy to false), taste.writes)
+    }
+
+    @Test
+    fun a_saved_service_in_the_fixed_list_is_not_offered_twice() = runTest {
+        taste.liked.value = listOf(TasteChoices.services.first())
+        val vm = viewModel()
+
+        assertTrue(vm.state.value.savedServices.isEmpty())
+        assertEquals(setOf(TasteChoices.services.first().id), vm.state.value.likedTaste)
     }
 
     @Test
