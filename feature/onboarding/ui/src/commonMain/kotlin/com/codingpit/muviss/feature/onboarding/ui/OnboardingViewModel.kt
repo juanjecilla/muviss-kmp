@@ -181,12 +181,14 @@ class OnboardingViewModel(
 
     /**
      * The chips that read as liked. A saved service also likes every region's id for the same service (#1297), so
-     * the chip the person sees in their own region is selected when they saved it from another.
+     * the chip the person sees in their own region is selected when they saved it from another. The stored id
+     * itself stays in the set too: a row saved as "02241" keeps its own "SERVICE:02241" chip selected, not only
+     * the normalised "SERVICE:2241" that the region ids expand to.
      */
     private fun likedIds(items: List<TasteItem>): Set<String> = items.flatMapTo(linkedSetOf()) { saved ->
         val id = saved.value.toIntOrNull()
         if (saved.kind == TasteKind.SERVICE && id != null) {
-            TasteChoices.sameService(id).mapTo(linkedSetOf()) { "${TasteKind.SERVICE.name}:$it" }
+            TasteChoices.sameService(id).mapTo(linkedSetOf(saved.id)) { "${TasteKind.SERVICE.name}:$it" }
         } else {
             setOf(saved.id)
         }

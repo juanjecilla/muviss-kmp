@@ -125,6 +125,22 @@ class OnboardingViewModelTest {
     }
 
     @Test
+    fun a_saved_service_with_a_zero_padded_id_keeps_its_own_chip_selected_and_unlikes_that_row() = runTest {
+        // A restored row keeps its stored value ("02241"). The expanded region ids alone would leave the chip for
+        // that stored id unselected, so the stored id must read as liked too.
+        val padded = TasteItem(TasteKind.SERVICE, "02241", "Movistar Plus+")
+        taste.liked.value = listOf(padded)
+        val vm = viewModel()
+
+        assertTrue(padded.id in vm.state.value.likedTaste, "the stored id reads as liked")
+        assertTrue("SERVICE:2241" in vm.state.value.likedTaste, "and so does the normalised region id")
+        assertEquals(listOf(padded), vm.state.value.savedServices)
+
+        vm.onTasteToggled(padded, liked = false)
+        assertEquals(listOf(padded to false), taste.writes, "unliking the selected chip clears the stored row")
+    }
+
+    @Test
     fun a_german_first_run_offers_the_german_list_and_a_saved_us_paramount_reads_through_the_german_chip() = runTest {
         settings.serviceRegion = "DE"
         val usParamount = TasteItem(TasteKind.SERVICE, "2303", "Paramount+")
