@@ -33,6 +33,13 @@ interface SearchRepository {
      */
     suspend fun discover(type: MediaType, page: Int = 1, genreId: String? = null, excludedGenreIds: Set<String> = emptySet(), fresh: Boolean = false): Result<PagedResult<MediaSummary>>
 
+    /**
+     * Popularity-sorted browse for [type] narrowed to titles on one of [services] (TMDB provider ids) in the
+     * configured region, with [excludedGenreIds] left out server-side (#1136). Defaults to nothing, so a fake that
+     * does not model services offers none.
+     */
+    suspend fun discoverOnServices(type: MediaType, page: Int, services: Set<Int>, excludedGenreIds: Set<String>): Result<PagedResult<MediaSummary>> = Result.success(PagedResult(emptyList(), page = page, totalPages = page))
+
     /** Localized genre list for [type] (`fresh`: see [MetadataProvider.genres]), used to populate the discover chip rows. */
     suspend fun genres(type: MediaType, fresh: Boolean = false): Result<List<Genre>>
 

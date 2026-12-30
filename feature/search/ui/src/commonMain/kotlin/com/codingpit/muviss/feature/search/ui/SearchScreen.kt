@@ -94,6 +94,7 @@ import com.codingpit.muviss.feature.search.ui.generated.resources.intro_tick
 import com.codingpit.muviss.feature.search.ui.generated.resources.intro_title
 import com.codingpit.muviss.feature.search.ui.generated.resources.intro_triage
 import com.codingpit.muviss.feature.search.ui.generated.resources.next_pick_entry
+import com.codingpit.muviss.feature.search.ui.generated.resources.on_my_services
 import com.codingpit.muviss.feature.search.ui.generated.resources.search_clear
 import com.codingpit.muviss.feature.search.ui.generated.resources.search_empty_body
 import com.codingpit.muviss.feature.search.ui.generated.resources.search_empty_title
@@ -190,6 +191,7 @@ fun SearchScreen(
                         DiscoverBrowse(
                             state,
                             onSelectGenre = viewModel::selectGenre,
+                            onSelectServices = viewModel::selectServices,
                             onOpenDetail = onOpenDetail,
                             onOpenTriage = onOpenTriage,
                             intro = DiscoverIntro(introVisible, onIntroDismissed),
@@ -221,7 +223,7 @@ fun SearchScreen(
                 // Drawn by the branch above.
                 SearchMode.DISCOVER -> Unit
 
-                SearchMode.GENRE_BROWSE -> GenreResults(
+                SearchMode.GENRE_BROWSE, SearchMode.SERVICE_BROWSE -> GenreResults(
                     state,
                     onClear = viewModel::clearGenre,
                     onLoadMore = viewModel::loadMore,
@@ -330,9 +332,9 @@ private fun LoadingSkeletonGrid() {
 
 /** A genre row while its genres load: the real header over a row of chip shapes. */
 @Composable
-private fun GenreSection(title: String, genres: List<Genre>, loading: Boolean, onClick: (Genre) -> Unit) {
+private fun GenreSection(title: String, genres: List<Genre>, loading: Boolean, onServices: (() -> Unit)? = null, onClick: (Genre) -> Unit) {
     when {
-        genres.isNotEmpty() -> GenreChipRow(title, genres, onClick)
+        genres.isNotEmpty() -> GenreChipRow(title, genres, onServices, onClick)
 
         loading -> Column {
             Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(bottom = MuvissSpacing.s))
@@ -403,6 +405,8 @@ internal fun DiscoverBrowse(
     onSelectGenre: (Genre, MediaType) -> Unit,
     onOpenDetail: (MediaId) -> Unit,
     onOpenTriage: () -> Unit,
+    /** "On my services" for one type (#1136). Offered only while the person has services (see [SearchUiState.servicesAvailable]). */
+    onSelectServices: (MediaType) -> Unit = {},
     intro: DiscoverIntro = DiscoverIntro(),
     muted: MutedChip = MutedChip(),
     onOpenNextPick: (() -> Unit)? = null,
@@ -443,12 +447,19 @@ internal fun DiscoverBrowse(
             state.forYou.isNotEmpty() -> MediaCarousel(stringResource(Res.string.carousel_for_you), state.forYou, onOpenDetail)
             state.forYouSkeleton -> CarouselSkeleton(stringResource(Res.string.carousel_for_you))
         }
-        GenreSection(stringResource(Res.string.genres_movies), state.movieGenres, loading) { onSelectGenre(it, MediaType.MOVIE) }
-        GenreSection(stringResource(Res.string.genres_tv), state.tvGenres, loading) { onSelectGenre(it, MediaType.TV) }
+        // "On my services" (#1136): a shelf of titles on the person's services; it renders nothing while empty.
+        MediaCarousel(stringResource(Res.string.on_my_services), state.serviceShelf, onOpenDetail)
+        val services: ((MediaType) -> Unit)? = onSelectServices.takeIf { state.servicesAvailable }
+        GenreSection(stringResource(Res.string.genres_movies), state.movieGenres, loading, onServices = services?.let { { it(MediaType.MOVIE) } }) { onSelectGenre(it, MediaType.MOVIE) }
+        GenreSection(stringResource(Res.string.genres_tv), state.tvGenres, loading, onServices = services?.let { { it(MediaType.TV) } }) { onSelectGenre(it, MediaType.TV) }
         PopularSection(stringResource(Res.string.carousel_popular_movies), state.popularMovies, loading, onOpenDetail)
         PopularSection(stringResource(Res.string.carousel_popular_tv), state.popularTv, loading, onOpenDetail)
     }
 }
+
+/** Test tag of the "On my services" chip in a genre row (#1136). */
+internal const val SERVICES_CHIP_TAG = "servicesChip"
+private const val SERVICES_CHIP_KEY = "servicesChip"
 
 /** Test tag of the banner that says Discover is showing what was stored, because the refresh failed (#724). */
 internal const val DISCOVER_SAVED_BANNER_TAG = "discoverSavedBanner"
@@ -528,7 +539,7 @@ private fun TriageEntryCard(onOpenTriage: () -> Unit) {
 }
 
 @Composable
-private fun GenreChipRow(title: String, genres: List<Genre>, onClick: (Genre) -> Unit) {
+private fun GenreChipRow(title: String, genres: List<Genre>, onServices: (() -> Unit)?, onClick: (Genre) -> Unit) {
     if (genres.isEmpty()) return
     Column {
         Text(
@@ -537,6 +548,17 @@ private fun GenreChipRow(title: String, genres: List<Genre>, onClick: (Genre) ->
             modifier = Modifier.padding(bottom = MuvissSpacing.s),
         )
         LazyRow(horizontalArrangement = Arrangement.spacedBy(MuvissSpacing.s)) {
+            onServices?.let { open ->
+                item(key = SERVICES_CHIP_KEY) {
+                    SuggestionChip(
+                        onClick = open,
+                        label = { Text(stringResource(Res.string.on_my_services)) },
+                        shape = CircleShape,
+                        border = SuggestionChipDefaults.suggestionChipBorder(enabled = true, borderColor = MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier.testTag(SERVICES_CHIP_TAG),
+                    )
+                }
+            }
             items(genres, key = { it.id }) { genre ->
                 SuggestionChip(
                     onClick = { onClick(genre) },
@@ -583,7 +605,10 @@ private fun GenreResults(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(state.selectedGenre?.name.orEmpty(), style = MaterialTheme.typography.titleMedium)
+            Text(
+                state.selectedGenre?.name ?: if (state.mode == SearchMode.SERVICE_BROWSE) stringResource(Res.string.on_my_services) else "",
+                style = MaterialTheme.typography.titleMedium,
+            )
             TextButton(onClick = onClear) { Text(stringResource(Res.string.back_to_discover)) }
         }
         if (state.genreResults.isEmpty()) {
