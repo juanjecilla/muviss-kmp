@@ -336,6 +336,20 @@ class MutedGenresSyncTest {
     }
 
     @Test
+    fun `an_acknowledgement_clears_only_the_snapshot_that_was_sent_even_under_the_same_stamp`() = runTest {
+        // A backup restore commits a different marker under the stamp the push carried. The acknowledgement names
+        // the snapshot it sent, so the restored one stays dirty and reaches the account (#813).
+        val a = device()
+        a.database.mutedGenreChoiceQueries.upsert(defaultsAtChoice = DEFAULTS_NEWER, updatedAtEpochMs = 1_000L, isDirty = true)
+
+        a.database.mutedGenreChoiceQueries.clearDirty(updatedAtEpochMs = 1_000L, defaultsAtChoice = DEFAULTS)
+        assertTrue(a.marker()?.isDirty == true, "a different snapshot under the sent stamp stays dirty")
+
+        a.database.mutedGenreChoiceQueries.clearDirty(updatedAtEpochMs = 1_000L, defaultsAtChoice = DEFAULTS_NEWER)
+        assertFalse(a.marker()?.isDirty == true, "the sent snapshot is cleared")
+    }
+
+    @Test
     fun `a_dated_choice_wins_over_a_legacy_marker_stamped_zero_in_either_order`() = runTest {
         // Rule A (#813): a legacy conversion is undated and yields to any dated choice, as under last-write-wins.
         val a = device()

@@ -113,7 +113,7 @@ internal class LocalChangeLog(private val database: MuvissDatabase) {
             wrap = { SyncChangeSet(mutedGenreChoices = it) },
             push = push,
             deferWhenMissing = true,
-        ) { chunk -> chunk.forEach { database.mutedGenreChoiceQueries.clearDirty(it.updatedAtEpochMs) } }
+        ) { chunk -> chunk.forEach { database.mutedGenreChoiceQueries.clearDirty(it.updatedAtEpochMs, it.defaultsAtChoice) } }
 
         SyncTable.MUTED_GENRE -> send(
             rows = database.mutedGenreQueries.selectDirty().awaitAsList().map { it.toChange() },

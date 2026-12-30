@@ -503,11 +503,12 @@ it does not move the cursor: the main pull does that at the end, as for every
 table. What happens next depends on the stamps, not on the cursor:
 
 **The Muted Genres marker is read first too (#644), but it is not merged.** It is
-a last-write-wins snapshot sent by the ordinary upsert, never the Display
+an earliest-choice snapshot (#813) sent by the ordinary upsert, never the Display
 Preferences compare-and-set. A dirty marker is read from the account before the
 push (from its cursor, or from the beginning when it is stamped `0`, a converted
-legacy list) and that page is applied like any pulled row: the account's marker
-wins when it is newer, and the push then sends the local one only if it is still
+legacy list) and that page is applied under the earliest-choice order
+(`MutedGenreChoiceOrder`): the account's marker wins only when it is the earlier
+choice, and a clean local marker that is strictly earlier is marked dirty so the next cycle sends it back. The push then sends the local one only if it is still
 dirty and still the version that read saw: a marker written after the read
 waits, dirty, for the next cycle (#814). Decisions are not read first: each one is its own row. Before any of
 that, at the start of every cycle, the device converts its own legacy
