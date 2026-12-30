@@ -128,6 +128,8 @@ private data class ForYouInputs(
     val decidedIds: Set<MediaId>,
     val muted: MutedGenres,
     val liked: List<GenreKey>,
+    /** The Discover Retry counter: a Retry asks again even when nothing else changed, so it is part of the inputs. */
+    val again: Int,
 )
 
 /** A Taste Profile that is never filled: the default when none is given, so a test or a build without one has no taste picks. */
@@ -205,8 +207,17 @@ class SearchViewModel(
     private var forYouRetries = 0
     private var forYouRetriesAnswered = 0
 
+    /** Retries answered by the taste picks, settled only after they return (#974): a cancelled run leaves its Retry for the next. */
+    private var tasteRetriesAnswered = 0
+
     /** The seeds whose last For you request failed. Owed until they answer, whatever the age of their copy (#924). */
     private var forYouOwed: Set<MediaId> = emptySet()
+
+    /**
+     * The last taste request that failed, for a genre whose page is now missing or stale. Like [forYouOwed] it earns a
+     * silent retry on reconnection, with no banner: the picks are an addition, and offline they must not look like an error (#406).
+     */
+    private var forYouTasteOwed = false
 
     /**
      * Discover's last refresh failed where the person must be told: it was past its TTL, or the person asked for it,
@@ -272,8 +283,15 @@ class SearchViewModel(
             triageApi.observeSnoozedIds(),
             settings.observeMuting().map { it.effective }.distinctUntilChanged(),
             // The liked genres (#406) ride with the forYouAgain trigger: combine takes five flows, and both only re-run the section.
-            combine(likedGenres, forYouAgain) { liked, _ -> liked },
-        ) { library, decided, snoozed, muted, liked -> ForYouInputs(library, decided + snoozed, muted, liked) }
+            combine(likedGenres, forYouAgain) { liked, again -> liked to again },
+        ) { library, decided, snoozed, muted, (liked, again) ->
+            // The liked genres only matter while the library is thin: with enough seeds a liked-only change must not restart
+            // the run, which would re-ask the seeds (#406).
+            val picksCanMatter = ForYouSeeding.selectSeeds(library).size < TasteForYou.MIN_SEEDS
+            ForYouInputs(library, decided + snoozed, muted, if (picksCanMatter) liked else emptyList(), again)
+        }
+            // Equal inputs (a liked change that cannot affect the list) do not restart the run. The Retry counter is an input, so a Retry still does.
+            .distinctUntilChanged()
             // The flag is set here, before flatMapLatest starts the request, and cleared only by its emission. A
             // cancelled request (a newer library) never clears it, so the skeleton stays up until the live one answers.
             .onEach { inputs ->
@@ -299,7 +317,7 @@ class SearchViewModel(
                 reconnections++
                 if (showsFailure()) reload() else reconnectedBeforeFailure = true
                 // A seed still owed (its request failed) is asked again now, whatever its copy's age (#924).
-                if (forYouOwed.isNotEmpty()) forYouAgain.update { it + 1 }
+                if (forYouOwed.isNotEmpty() || forYouTasteOwed) forYouAgain.update { it + 1 }
             }
             .launchInReporting(viewModelScope)
         // A reconnection can land while a request is still in flight and fail
@@ -679,34 +697,45 @@ class SearchViewModel(
         val excluded = library.mapTo(mutableSetOf()) { it.mediaId } + decidedIds
         fun shown(answers: List<ForYouAnswer>, picks: List<MediaSummary>): List<MediaSummary> = ForYouSeeding.mergeAndExclude(answers.map { it.items } + listOf(picks), excluded).filterNot(muted::hides)
 
+        // Everything the run reads before it suspends: the Retry it answers, and the reconnections so far. The seeds and the
+        // taste picks each settle their own Retry: a seed answer must not be held back by a slow taste request, and a
+        // cancelled run keeps the Retry its taste request had not yet answered (#974).
+        val retries = forYouRetries
+        val forced = retries > forYouRetriesAnswered
+        val tasteForced = retries > tasteRetriesAnswered
+        val reconnectsAtStart = reconnections
+
         if (seeds.isEmpty()) {
             // No seed to ask about: the library's own answers are none, so only the taste picks (if any) can show. No
             // seed request means no failure to report, so the banner is cleared as it was for an empty library.
             forYouOwed = emptySet()
-            forYouRetriesAnswered = forYouRetries
+            forYouRetriesAnswered = retries
             forYouBanner = false
             publishBanner()
             if (picksToAsk.isEmpty()) {
+                tasteRetriesAnswered = retries
+                forYouTasteOwed = false
                 emit(emptyList())
                 return
             }
-            emit(shown(emptyList(), discoverFeed.tastePicks(discoverFeed.startRun(), picksToAsk, muted)))
+            // The stored taste pages show first; the fresh ones replace them when their requests settle.
+            emit(shown(emptyList(), discoverFeed.storedTastePicks(discoverFeed.startRun(), picksToAsk)))
+            val taste = discoverFeed.tastePicks(discoverFeed.startRun(), picksToAsk, muted, tasteForced)
+            tasteRetriesAnswered = retries
+            forYouTasteOwed = taste.failed.isNotEmpty()
+            emit(shown(emptyList(), taste.picks))
             return
         }
 
-        // Everything the run reads before it suspends: the Retry it answers, the seeds it owes, and the reconnections so
-        // far. The language and the erase count are captured with the run itself (#965).
-        val retries = forYouRetries
-        val forced = retries > forYouRetriesAnswered
-        val reconnectsAtStart = reconnections
         val mustAsk = if (forced) seeds.toSet() else forYouOwed.intersect(seeds)
         val run = discoverFeed.startForYou(seeds, mustAsk)
         val stored = discoverFeed.forYouStored(run)
-        if (stored != null) emit(shown(stored, emptyList()))
+        val cachedPicks = discoverFeed.storedTastePicks(run.run, picksToAsk)
+        // The copy on hand shows at once: the saved answers, and the saved taste pages whether or not a recommendation copy exists.
+        if (stored != null || cachedPicks.isNotEmpty()) emit(shown(stored.orEmpty(), cachedPicks))
         val refresh = discoverFeed.refreshForYou(run, stored) { seed -> recommendationsUseCase(seed, fresh = true) }
-        val picks = discoverFeed.tastePicks(run.run, picksToAsk, muted)
-        // Settled only when the run returns. A run cancelled by a newer library keeps the Retry and the owed seeds it was
-        // given, so the next run still asks for them.
+        // Settled when the seed answers return, so a held or cancelled run leaves the seed marks alone. A cancelled run keeps
+        // the seeds it owes, so the next one still asks for them.
         forYouRetriesAnswered = retries
         forYouOwed = refresh.failed
         // Written only once the run has answered, so a held or cancelled run leaves the mark alone (#974). A forced request
@@ -718,9 +747,14 @@ class SearchViewModel(
             else -> forYouBanner
         }
         publishBanner()
-        emit(shown(refresh.answers, picks))
+        // The library's answers are ready now; the taste picks join when their requests settle, not before (#406).
+        emit(shown(refresh.answers, emptyList()))
+        val taste = discoverFeed.tastePicks(run.run, picksToAsk, muted, tasteForced)
+        tasteRetriesAnswered = retries
+        forYouTasteOwed = taste.failed.isNotEmpty()
+        emit(shown(refresh.answers, taste.picks))
         // A reconnection that landed while the request was in flight found it still failing: ask once more, as Discover does (#249, #924).
-        if (forYouOwed.isNotEmpty() && reconnections != reconnectsAtStart) forYouAgain.update { it + 1 }
+        if ((forYouOwed.isNotEmpty() || forYouTasteOwed) && reconnections != reconnectsAtStart) forYouAgain.update { it + 1 }
     }
 
     private companion object {

@@ -222,9 +222,9 @@ class DiscoverFeedTest {
         val genre = GenreKey(MediaType.MOVIE, "28")
         repository.genrePages = mapOf("28" to page(1, 1, movie("a1")))
 
-        assertEquals(listOf(movie("a1").id), feed.tastePicks(feed.startRun(), listOf(genre), MutedGenres.NONE).map { it.id })
+        assertEquals(listOf(movie("a1").id), feed.tastePicks(feed.startRun(), listOf(genre), MutedGenres.NONE).picks.map { it.id })
         clock.now += DiscoverFeed.TTL_MS - 1
-        assertEquals(listOf(movie("a1").id), feed.tastePicks(feed.startRun(), listOf(genre), MutedGenres.NONE).map { it.id })
+        assertEquals(listOf(movie("a1").id), feed.tastePicks(feed.startRun(), listOf(genre), MutedGenres.NONE).picks.map { it.id })
 
         assertEquals(1, repository.genreRequests.size, "the second read is the stored page")
     }
@@ -238,7 +238,7 @@ class DiscoverFeedTest {
         clock.now += DiscoverFeed.TTL_MS + 1
         repository.failEverything = true
 
-        assertEquals(listOf(show("s1").id), feed.tastePicks(feed.startRun(), listOf(genre), MutedGenres.NONE).map { it.id })
+        assertEquals(listOf(show("s1").id), feed.tastePicks(feed.startRun(), listOf(genre), MutedGenres.NONE).picks.map { it.id })
         assertEquals(2, repository.genreRequests.size)
     }
 
@@ -247,7 +247,7 @@ class DiscoverFeedTest {
     fun a_taste_pick_with_no_copy_and_a_failed_request_contributes_nothing() = runTest {
         repository.failEverything = true
 
-        assertEquals(emptyList(), feed.tastePicks(feed.startRun(), listOf(GenreKey(MediaType.MOVIE, "28")), MutedGenres.NONE))
+        assertEquals(emptyList(), feed.tastePicks(feed.startRun(), listOf(GenreKey(MediaType.MOVIE, "28")), MutedGenres.NONE).picks)
     }
 
     /** #406: Muted Genres still apply. The mute is sent with the request, and a muted title is filtered by the caller. */
@@ -259,6 +259,46 @@ class DiscoverFeedTest {
         feed.tastePicks(feed.startRun(), listOf(GenreKey(MediaType.MOVIE, "28")), muted)
 
         assertEquals(setOf("99"), repository.genreRequests.single().second)
+    }
+
+    /** #974: an explicit Refresh asks every genre, even one whose stored page is still within the TTL. */
+    @Test
+    fun a_forced_taste_request_asks_even_inside_the_ttl() = runTest {
+        val genre = GenreKey(MediaType.MOVIE, "28")
+        repository.genrePages = mapOf("28" to page(1, 1, movie("a1")))
+        feed.tastePicks(feed.startRun(), listOf(genre), MutedGenres.NONE)
+        clock.now += 1
+        repository.genrePages = mapOf("28" to page(1, 1, movie("a2")))
+
+        assertEquals(listOf(movie("a2").id), feed.tastePicks(feed.startRun(), listOf(genre), MutedGenres.NONE, forced = true).picks.map { it.id })
+    }
+
+    /** #406: a failed genre is named so the next reconnection can ask again, and its stored page still stands in the picks. */
+    @Test
+    fun a_failed_taste_request_is_reported_and_keeps_its_stored_page() = runTest {
+        val genre = GenreKey(MediaType.TV, "18")
+        repository.genrePages = mapOf("18" to page(1, 1, show("s1")))
+        feed.tastePicks(feed.startRun(), listOf(genre), MutedGenres.NONE)
+        clock.now += DiscoverFeed.TTL_MS + 1
+        repository.failEverything = true
+
+        val refresh = feed.tastePicks(feed.startRun(), listOf(genre), MutedGenres.NONE)
+
+        assertEquals(setOf(genre), refresh.failed)
+        assertEquals(listOf(show("s1").id), refresh.picks.map { it.id })
+    }
+
+    /** #406: the stored taste pages are read with no request, whatever their age. */
+    @Test
+    fun stored_taste_picks_are_read_without_a_request_whatever_their_age() = runTest {
+        val genre = GenreKey(MediaType.MOVIE, "28")
+        repository.genrePages = mapOf("28" to page(1, 1, movie("a1")))
+        feed.tastePicks(feed.startRun(), listOf(genre), MutedGenres.NONE)
+        clock.now += DiscoverFeed.TTL_MS * 5
+        val requestsBefore = repository.genreRequests.size
+
+        assertEquals(listOf(movie("a1").id), feed.storedTastePicks(feed.startRun(), listOf(genre)).map { it.id })
+        assertEquals(requestsBefore, repository.genreRequests.size)
     }
 
     private fun movie(id: String, vararg genres: String) = MediaSummary(MediaId.tmdbMovie(id), id, genreIds = genres.toList())

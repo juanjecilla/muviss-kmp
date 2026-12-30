@@ -13,14 +13,14 @@ SIGUE LO QUE VES
 SABE QUÉ VIENE AHORA
 • A continuación: todas las series que sigues, con su próximo episodio sin ver y un toque para marcarlo. Con los especiales contados, una serie con solo especiales emitidos sin ver sigue ahí; puedes ocultarlas en Ajustes.
 • Próximos estrenos: las fechas de emisión de tus series, día a día.
-• Avisos cuando se emite algo que sigues: desactivados hasta que los actives, en una breve introducción o en Ajustes.
-• Un widget en la pantalla de inicio para tener el siguiente episodio a un toque.
+• Avisos cuando se emite algo que sigues: desactivados hasta que los actives en Ajustes.
+• Un widget en inicio para tener el siguiente episodio a un toque.
 • ¿Has terminado algo, o no sabes qué ver? Unas preguntas dan con tu próxima elección, de tu lista o de títulos nuevos, con motivo. Con conexión, también busca algo parecido a lo último que terminaste. Sin conexión, elige de tu lista. En Ajustes eliges cuántas preguntas, cuántas opciones (una, lista corta o mazo de triaje) o apagas el aviso. Ahí dices qué te gusta: géneros, formatos, servicios (los de tu región si los hay; si no, una lista fija) y compañía.
 
 LLENA TU BIBLIOTECA EN UN MOMENTO
 • Repasa títulos y decide con un toque: no es para mí, más tarde, viéndola o al día. ¿Aún no lo sabes? Pospónlo y volverá cuando tú digas.
 • Importa tu historial desde Trakt, TV Time o un archivo CSV.
-• Descubre por género, lo más popular y sugerencias según lo que te gusta. Las listas de géneros, lo popular y Para ti se abren sin conexión con lo último que viste; Actualizar trae nuevas sugerencias al momento.
+• Descubre por género y lo más popular. Para ti se basa en tus favoritos y valoraciones, y en los géneros que te gustan cuando tienes pocos. Las listas, lo popular y Para ti se abren sin conexión con lo último que viste; Actualizar trae sugerencias nuevas.
 • Silencia los géneros que nunca ves. Entrevistas, noticias y telerrealidad no salen en las sugerencias por defecto; cámbialo en un paso breve al empezar o en Ajustes.
 
 CONOCE TUS HÁBITOS

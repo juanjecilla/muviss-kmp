@@ -53,6 +53,9 @@ class ForYouTasteTest {
     /** Genre ids asked of TMDB by the taste picks (the popular shelves ask with no genre). */
     private val genreRequests = mutableListOf<String>()
 
+    /** Seeds asked of TMDB for a recommendation, in order. */
+    private val recommendedSeeds = mutableListOf<String>()
+
     private fun title(id: String, vararg genres: String) = MediaSummary(MediaId.tmdbMovie(id), id, genreIds = genres.toList())
 
     private fun viewModel(
@@ -85,7 +88,10 @@ class ForYouTasteTest {
                 if (tasteFails) Result.failure(MetadataError.Offline()) else Result.success(PagedResult(taste[genreId].orEmpty(), 1, 1))
             }
         },
-        recommendationsResult = { id -> Result.success(PagedResult(listOf(title("rec-${id.external}")), 1, 1)) },
+        recommendationsResult = { id ->
+            recommendedSeeds += id.external
+            Result.success(PagedResult(listOf(title("rec-${id.external}")), 1, 1))
+        },
     )
 
     private fun favorite(id: String) = CollectionSummary(
@@ -176,11 +182,70 @@ class ForYouTasteTest {
         assertNull(vm.state.value.error)
         assertFalse(vm.state.value.discoverSaved)
     }
+
+    @Test
+    fun a_liked_change_with_three_seeds_asks_nothing_again() = runTest {
+        val library = listOf(favorite("1"), favorite("2"), favorite("3"))
+        val profile = likes()
+        val vm = viewModel(repoWith(taste = mapOf("28" to listOf(title("taste-28")))), library, profile)
+        advanceUntilIdle()
+        val before = vm.state.value.forYou
+        recommendedSeeds.clear()
+        genreRequests.clear()
+
+        profile.state.value = likes("movie:28").state.value
+        advanceUntilIdle()
+
+        assertEquals(emptyList(), recommendedSeeds, "a liked-only change re-asks no seed")
+        assertEquals(emptyList(), genreRequests, "and asks no taste pick with three seeds")
+        assertEquals(before, vm.state.value.forYou)
+    }
+
+    @Test
+    fun a_failed_taste_request_is_asked_again_on_reconnection_without_a_banner() = runTest {
+        var tasteUp = false
+        val online = MutableStateFlow(true)
+        val repo = FakeRepo(
+            discoverResult = { _, page, genreId ->
+                if (genreId == null) {
+                    Result.success(PagedResult(emptyList(), page, page))
+                } else {
+                    genreRequests += genreId
+                    if (tasteUp) Result.success(PagedResult(listOf(title("taste-28")), 1, 1)) else Result.failure(MetadataError.Offline())
+                }
+            },
+        )
+        val vm = SearchViewModel(
+            SearchMediaUseCase(repo),
+            DiscoverMediaUseCase(repo),
+            RecommendationsUseCase(repo),
+            FakeSearchCollectionApi(emptyList()),
+            FakeTriageApi(),
+            FakeMutingApi(),
+            DiscoverFeed(repo, NoDiscoverCache, FakeClock(epochMs = 0L)),
+            object : ConnectivityMonitor {
+                override val isOnline = online
+            },
+            taste = likes("movie:28"),
+        )
+        advanceUntilIdle()
+        assertEquals(emptyList(), vm.state.value.forYou)
+        assertFalse(vm.state.value.discoverSaved)
+
+        tasteUp = true
+        online.value = false
+        online.value = true
+        advanceUntilIdle()
+
+        assertEquals(listOf("taste-28"), vm.state.value.forYou.map { it.id.external })
+        assertFalse(vm.state.value.discoverSaved, "a silent retry shows no banner")
+        assertNull(vm.state.value.error)
+    }
 }
 
 /** A profile whose liked items the test sets; a like is recorded but nothing else is asked of it. */
 private class FakeTasteProfile(items: List<TasteItem>) : TasteProfileApi {
-    private val state = MutableStateFlow(items)
+    val state = MutableStateFlow(items)
     override fun observe(): Flow<List<TasteItem>> = state
     override suspend fun setLiked(item: TasteItem, liked: Boolean): Boolean = true
 }
