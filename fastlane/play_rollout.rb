@@ -47,4 +47,20 @@ module PlayRollout
 
     "v#{code / 1_000_000}.#{code / 10_000 % 100}.#{code / 100 % 100}"
   end
+
+  # Whether two versionCodes are the same release (1.8.0-rc1 and 1.8.0-rc2 both are 1.8.0). Codes below the formula's
+  # floor are never the same release.
+  def self.same_release?(code_a, code_b)
+    tag = tag_for(code_a)
+    !tag.nil? && tag == tag_for(code_b)
+  end
+
+  # The production code a change displaces: the staged release's newest code, unless it is the same release as the
+  # change (an rc over its own release displaces nothing, so the release is not superseded by itself).
+  def self.displaced_code(staged_codes, code)
+    displaced = Array(staged_codes).max
+    return nil if displaced.nil? || same_release?(displaced, code)
+
+    displaced
+  end
 end

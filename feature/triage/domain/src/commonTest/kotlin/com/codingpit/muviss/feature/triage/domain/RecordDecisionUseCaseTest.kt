@@ -12,6 +12,8 @@ import com.codingpit.muviss.models.ProductionStatus
 import com.codingpit.muviss.models.WatchStatus
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -44,8 +46,9 @@ class RecordDecisionUseCaseTest {
         val collection: FakeCollectionApi = FakeCollectionApi(),
         val progress: FakeProgressApi = FakeProgressApi(),
         val details: FakeTriageDetailsSource,
+        countSpecials: Flow<Boolean> = flowOf(false),
     ) {
-        val useCase = RecordDecisionUseCase(repository, collection, progress, details, FakeClock(NOW_EPOCH_MS))
+        val useCase = RecordDecisionUseCase(repository, collection, progress, details, FakeClock(NOW_EPOCH_MS), countSpecials)
     }
 
     private fun harness(failure: Throwable? = null) = Harness(
@@ -58,6 +61,80 @@ class RecordDecisionUseCaseTest {
             failure = failure,
         ),
     )
+
+    // --- caught up and the "Count specials" setting (#948) ---
+
+    private val withSpecials = show("1401", "Doctor Who")
+    private val specialsDetails = tvDetails(
+        summary = withSpecials,
+        seasons = listOf(
+            0 to listOf(TODAY_EPOCH_DAY - 40, TODAY_EPOCH_DAY + 60),
+            1 to listOf(TODAY_EPOCH_DAY - 30, TODAY_EPOCH_DAY - 23, TODAY_EPOCH_DAY + 4),
+        ),
+    )
+
+    private fun specialsHarness(countSpecials: Boolean) = Harness(
+        details = FakeTriageDetailsSource(byId = mapOf(withSpecials.id to specialsDetails)),
+        countSpecials = flowOf(countSpecials),
+    )
+
+    @Test
+    fun caught_up_with_specials_counted_ticks_every_aired_special_and_regular_episode() = runTest {
+        val h = specialsHarness(countSpecials = true)
+
+        h.useCase(withSpecials, TriageVerdict.CAUGHT_UP).getOrThrow()
+
+        assertEquals(
+            setOf(EpisodeId(withSpecials.id, 0, 1), EpisodeId(withSpecials.id, 1, 1), EpisodeId(withSpecials.id, 1, 2)),
+            h.progress.seen.value,
+        )
+    }
+
+    @Test
+    fun caught_up_with_specials_counted_never_ticks_an_undated_special() = runTest {
+        // S0E2 has no air date yet, so it is not aired; ticking it would push seen past aired (ADR 0005).
+        val undated = show("1402", "Undated Special")
+        val details = tvDetails(
+            summary = undated,
+            seasons = listOf(0 to listOf(TODAY_EPOCH_DAY - 40, null), 1 to listOf(TODAY_EPOCH_DAY - 30)),
+        )
+        val h = Harness(
+            details = FakeTriageDetailsSource(byId = mapOf(undated.id to details)),
+            countSpecials = flowOf(true),
+        )
+
+        h.useCase(undated, TriageVerdict.CAUGHT_UP).getOrThrow()
+
+        assertEquals(
+            setOf(EpisodeId(undated.id, 0, 1), EpisodeId(undated.id, 1, 1)),
+            h.progress.seen.value,
+        )
+        assertFalse(EpisodeId(undated.id, 0, 2) in h.progress.seen.value)
+    }
+
+    @Test
+    fun caught_up_with_specials_not_counted_leaves_aired_specials_unseen() = runTest {
+        val h = specialsHarness(countSpecials = false)
+
+        h.useCase(withSpecials, TriageVerdict.CAUGHT_UP).getOrThrow()
+
+        assertEquals(
+            setOf(EpisodeId(withSpecials.id, 1, 1), EpisodeId(withSpecials.id, 1, 2)),
+            h.progress.seen.value,
+        )
+    }
+
+    @Test
+    fun undo_of_caught_up_with_specials_counted_reverses_the_specials_too() = runTest {
+        val h = specialsHarness(countSpecials = true)
+        h.useCase(withSpecials, TriageVerdict.CAUGHT_UP).getOrThrow()
+        assertTrue(EpisodeId(withSpecials.id, 0, 1) in h.progress.seen.value)
+
+        UndoDecisionUseCase(h.repository, h.collection, h.progress)(withSpecials.id, TriageVerdict.CAUGHT_UP)
+
+        assertEquals(emptySet(), h.progress.seen.value, "the special's viewing is taken back with the regular ones")
+        assertEquals(emptyMap(), h.repository.decisions.value)
+    }
 
     // --- SKIP ---
 

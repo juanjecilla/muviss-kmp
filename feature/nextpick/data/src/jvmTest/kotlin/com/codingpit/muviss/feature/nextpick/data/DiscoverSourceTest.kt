@@ -37,6 +37,7 @@ class DiscoverSourceTest {
 
         override suspend fun trending(): List<MediaSummary> = error("unused")
 
+        override suspend fun summary(id: MediaId): MediaSummary = error("summary is not used by this test")
         override suspend fun details(id: MediaId): MediaDetails = error("unused")
 
         override suspend fun discoverFiltered(type: MediaType, page: Int, filters: DiscoverFilters): PagedResult<MediaSummary> = throw MetadataError.RateLimited()
@@ -77,6 +78,7 @@ class DiscoverSourceTest {
 
         override suspend fun trending(): List<MediaSummary> = error("unused")
 
+        override suspend fun summary(id: MediaId): MediaSummary = error("summary is not used by this test")
         override suspend fun details(id: MediaId): MediaDetails = error("unused")
 
         override suspend fun discoverFiltered(type: MediaType, page: Int, filters: DiscoverFilters): PagedResult<MediaSummary> {
@@ -119,6 +121,14 @@ class DiscoverSourceTest {
             .gather(PickCriteria(moods = setOf(PickMood.LIGHT)), PickContext(online = true))
 
         assertEquals(setOf("27"), catalogue.filters.getValue(MediaType.MOVIE).excludedGenreIds)
+    }
+
+    @Test
+    fun `a_saved_amazon_9_sends_its_spanish_id_119_to_discover_in_spain`() = runTest {
+        // discoverWith's region is ES, where Amazon is 119 (#1297).
+        val catalogue = discoverWith(services = listOf(9))
+
+        assertEquals(setOf(9, 119), catalogue.filters.getValue(MediaType.MOVIE).watchProviderIds)
     }
 
     @Test

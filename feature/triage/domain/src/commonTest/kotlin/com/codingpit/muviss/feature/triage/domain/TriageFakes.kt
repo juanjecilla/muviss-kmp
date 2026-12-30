@@ -94,6 +94,20 @@ internal class FakeCollectionApi(initial: List<CollectionSummary> = emptyList())
         summaries.value = summaries.value.filterNot { it.mediaId == mediaId }
     }
 
+    /** Runs before [removeIfAddedAt] checks the stamp, so a test can change the entry between the decision and the remove (#1213). */
+    var beforeConditionalRemove: (suspend () -> Unit)? = null
+
+    /** Mirrors the single-statement conditional delete: the live entry is removed only when its stamp still matches. */
+    override suspend fun removeIfAddedAt(mediaId: MediaId, addedAtEpochMs: Long): Boolean {
+        beforeConditionalRemove?.invoke()
+        val current = summaries.value.firstOrNull { it.mediaId == mediaId } ?: return false
+        if (current.addedAtEpochMs != addedAtEpochMs) return false
+        failRemove?.let { throw it }
+        removed += mediaId
+        summaries.value = summaries.value.filterNot { it.mediaId == mediaId }
+        return true
+    }
+
     override suspend fun setFavorite(mediaId: MediaId, favorite: Boolean) = Unit
 
     override suspend fun setNotificationsMuted(mediaId: MediaId, muted: Boolean) = Unit
@@ -240,6 +254,20 @@ internal class FakeTriageSnoozeRepository : TriageSnoozeRepository {
 
     override suspend fun snooze(snooze: TriageSnooze) {
         snoozes.value = snoozes.value + (snooze.mediaId to snooze)
+    }
+
+    /** Every card [refreshCard] wrote to a standing Snooze, so a test can prove a refresh did or did not happen. */
+    val refreshed = mutableListOf<TriageSnooze>()
+
+    /** When set, [refreshCard] throws, as a full disk or a closed database would. */
+    var failRefresh = false
+
+    override suspend fun refreshCard(snooze: TriageSnooze) {
+        if (failRefresh) error("refresh write failed")
+        val standing = snoozes.value[snooze.mediaId] ?: return
+        if (standing.snoozedAtEpochMs != snooze.snoozedAtEpochMs || standing.dueAtEpochDay != snooze.dueAtEpochDay) return
+        refreshed += snooze
+        snoozes.value = snoozes.value + (snooze.mediaId to standing.withCard(snooze.toSummary()))
     }
 
     override suspend fun unsnooze(mediaId: MediaId) {

@@ -8,7 +8,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
-import androidx.compose.ui.test.runComposeUiTest
+import androidx.compose.ui.test.v2.runComposeUiTest
 import com.codingpit.muviss.core.designsystem.component.TMDB_KEY_FIELD_TAG
 import com.codingpit.muviss.core.designsystem.component.TMDB_KEY_SAVE_TAG
 import com.codingpit.muviss.core.designsystem.component.TMDB_KEY_USE_MUVISS_TAG

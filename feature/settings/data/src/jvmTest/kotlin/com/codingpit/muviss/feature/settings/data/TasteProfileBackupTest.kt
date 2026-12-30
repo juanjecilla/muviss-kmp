@@ -1,3 +1,5 @@
+@file:OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+
 package com.codingpit.muviss.feature.settings.data
 
 import app.cash.sqldelight.async.coroutines.awaitAsList
@@ -41,6 +43,7 @@ class TasteProfileBackupTest {
         dispatchers,
         FakeClock(9_000L),
         AppVersion("1.2.3", 42L),
+        database,
     )
 
     private fun restorer(database: MuvissDatabase) = SqlDelightBackupRestorer(database, dispatchers)

@@ -1,20 +1,24 @@
-@file:OptIn(androidx.compose.ui.test.ExperimentalTestApi::class)
+@file:OptIn(androidx.compose.ui.test.ExperimentalTestApi::class, kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 
 package com.codingpit.muviss.feature.cowatch.ui
 
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isToggleable
 import androidx.compose.ui.test.onLast
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
-import androidx.compose.ui.test.runComposeUiTest
+import androidx.compose.ui.test.v2.runComposeUiTest
 import com.codingpit.muviss.core.designsystem.share.TextSharer
 import com.codingpit.muviss.core.designsystem.theme.MuvissTheme
 import com.codingpit.muviss.feature.cowatch.api.CompanionState
@@ -44,6 +48,17 @@ class CompanionsScreenTest {
 
     @AfterTest
     fun tearDown() = Dispatchers.resetMain()
+
+    @Test
+    fun the_bar_names_the_screen_as_a_heading_and_its_back_leaves_it() = runComposeUiTest {
+        var backs = 0
+        val api = FakeCoWatchApi()
+        setContent { MuvissTheme(darkTheme = false) { CompanionsScreen(CompanionsViewModel(api), onBack = { backs++ }, onOpenShortlist = {}) } }
+
+        onNode(hasText("Watch together") and SemanticsMatcher.keyIsDefined(SemanticsProperties.Heading)).assertExists()
+        onNodeWithContentDescription("Back").performClick()
+        assertEquals(1, backs)
+    }
 
     @Test
     fun with_no_code_yet_it_offers_to_create_one() = runComposeUiTest {

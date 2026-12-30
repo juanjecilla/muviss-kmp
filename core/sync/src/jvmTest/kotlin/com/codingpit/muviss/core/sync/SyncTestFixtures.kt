@@ -169,13 +169,23 @@ internal class FakeSyncBackend(
             val start = after[table]?.position ?: 0L
             val pages = when (table) {
                 SyncTable.COLLECTION_ENTRY -> pagesOf(collectionEntries.values, start) { SyncChangeSet(collectionEntries = it) }
+
                 SyncTable.EPISODE_PROGRESS -> pagesOf(episodeProgress.values, start) { SyncChangeSet(episodeProgress = it) }
+
                 SyncTable.MEDIA_LIST -> pagesOf(mediaLists.values, start) { SyncChangeSet(mediaLists = it) }
+
                 SyncTable.LIST_ENTRY -> pagesOf(listEntries.values, start) { SyncChangeSet(listEntries = it) }
+
                 SyncTable.TRIAGE_DECISION -> pagesOf(triageDecisions.values, start) { SyncChangeSet(triageDecisions = it) }
+
                 SyncTable.TRIAGE_SNOOZE -> pagesOf(triageSnoozes.values, start) { SyncChangeSet(triageSnoozes = it) }
+
                 SyncTable.EPISODE_PLAY -> pagesOf(episodePlays.values, start) { SyncChangeSet(episodePlays = it) }
+
                 SyncTable.TASTE_PROFILE -> pagesOf(tasteProfileItems.values, start) { SyncChangeSet(tasteProfileItems = it) }
+
+                // The singletons and the decisions are covered against SupabaseSyncBackend in DisplayPreferencesSyncTest and MutedGenresSyncTest.
+                SyncTable.DISPLAY_PREFERENCES, SyncTable.MUTED_GENRE_CHOICE, SyncTable.MUTED_GENRE -> emptyList()
             }
             for ((changes, cursor) in pages) {
                 if (failPullAfterPages != null && delivered >= failPullAfterPages!!) return Result.failure(IllegalStateException("connection lost mid-pull"))
@@ -183,6 +193,43 @@ internal class FakeSyncBackend(
                 delivered++
             }
         }
+        return Result.success(Unit)
+    }
+
+    /** What [syncGrantedUntil] reports — the token claim, as far as the engine can see. Unbounded by default, as a backend with no server-side gate is. */
+    var grantedUntil: Long? = Long.MAX_VALUE
+
+    /** What [grantedUntil] becomes after a [refreshSession], or null to leave it as it was. Models "the new token carries the claim". */
+    var grantAfterRefresh: Long? = null
+
+    var refreshFailure: Throwable? = null
+    var refreshes = 0
+        private set
+
+    var entitlementRecord: Result<ServerEntitlement?> = Result.success(null)
+    var deleteFailure: Throwable? = null
+
+    /** Runs as the deletion request goes out: what the device holds then is what a process killed once the server confirms is left with. */
+    var onDelete: () -> Unit = {}
+    var deletions = 0
+        private set
+
+    override suspend fun syncGrantedUntil(): Long? = if (sessionState.value == null) null else grantedUntil
+
+    override suspend fun refreshSession(): Result<SyncSession> {
+        refreshes++
+        refreshFailure?.let { return Result.failure(it) }
+        grantAfterRefresh?.let { grantedUntil = it }
+        return Result.success(checkNotNull(sessionState.value))
+    }
+
+    override suspend fun fetchEntitlement(): Result<ServerEntitlement?> = entitlementRecord
+
+    override suspend fun deleteAccount(accountId: String): Result<Unit> {
+        deletions++
+        onDelete()
+        deleteFailure?.let { return Result.failure(it) }
+        sessionState.value = null
         return Result.success(Unit)
     }
 

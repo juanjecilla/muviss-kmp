@@ -6,26 +6,47 @@ the design rationale (multi-backend seam, plain Ktor over `supabase-kt`,
 last-write-wins conflict resolution) — this document is the concrete
 Supabase project setup and the SQL schema `SupabaseSyncBackend` talks to.
 
-Sync is entirely **optional**, and gated twice (ADR 0018). **Automatic** sync is
-gated three times (ADR 0021), see [Automatic sync](#automatic-sync-epic-40-adr-0021):
+Sync is entirely **optional**, and gated by the build, a remote switch and the
+entitlement (ADR 0018). **Automatic** sync is additionally gated (ADR 0021), see [Automatic sync](#automatic-sync-epic-40-adr-0021):
 
 1. **Build gate** — `SYNC_ENABLED` *and* both Supabase keys must be present.
    Miss any of the three and `SyncAvailability` reports unconfigured,
    `di/SyncModule.kt` binds `NoOpSyncBackend`, and the profile screen hides
    the sync section outright. Nothing else about the app changes. Release CI
-   sets none of them, which is what keeps sync out of production.
-2. **Entitlement gate** — sync is a paid feature. `SyncEngine.syncNow()`
+   sets `SYNC_ENABLED` and takes the keys from secrets (#1158).
+2. **Remote switch** (#1158) — Remote Config's `syncEnabled`, and
+   `coWatchEnabled` for co-watch, which needs both. Off hides the feature and
+   `SyncEngine` returns `Disabled` for every trigger, `Manual` included; the
+   session and local data are kept. The compiled defaults are off: set
+   `SYNC_FLAG_DEFAULT=true` and `COWATCH_FLAG_DEFAULT=true` in
+   `local.properties` to develop against sync. A fetched config overrides them,
+   so a build with a `CONFIGCAT_SDK_KEY` follows that environment's values.
+3. **Entitlement gate** — sync is a paid feature. `SyncEngine.syncNow()`
    consults an `EntitlementGate` and returns `NotEntitled` if the user has not
-   paid, so no caller (the foreground hook included) can walk around it. With no
-   store wired up (every build today) `:core:billing` binds
-   `NoEntitlementProvider`, which reports Inactive — set
-   `SYNC_ENTITLEMENT_OVERRIDE=true` in `local.properties` to grant it to your own
-   build. Since EPIC 32 the **server** enforces it too, through a `sync_until`
+   paid, so no caller (the foreground hook included) can walk around it. There is
+   no store wired up yet; the app graph binds an `EntitlementSource`, so
+   `:core:billing` uses `SupabaseEntitlementProvider`, which reads the server's
+   own record and grants sync to a signed-in account with a live grant. A graph
+   without that source binds `NoEntitlementProvider`, which reports Inactive.
+   Setting `SYNC_ENTITLEMENT_OVERRIDE=true` in `local.properties` makes your own
+   build's client gate pass regardless. Since EPIC 32 the **server** enforces it too, through a `sync_until`
    claim the token hook stamps from `public.entitlement` — so against a project
    with those migrations the override alone is not enough, see
    [Entitlement](#entitlement-the-servers-half-of-the-paid-gate-epic-32-adr-0019).
 
-An unavailable build renders no sync UI at all; an unentitled one renders the
+Until a store SDK exists, the entitlement row is also the allow-list. Granting
+access by hand is one upsert, and `active = false` revokes it from the next
+token the hook mints: the server reads the token's `sync_until` claim, not the
+row, so a token already issued keeps access until it expires or its claim
+passes:
+
+```sql
+insert into public.entitlement (user_id, active, expires_at, source_event)
+values ('<auth uid>', true, null, 'MANUAL:allowlist')
+on conflict (user_id) do update set active = true, expires_at = null;
+```
+
+An unavailable or switched-off build renders no sync UI at all; an unentitled one renders the
 row and a paywall. Those are deliberately opposite, see ADR 0018.
 
 ## Setting up a Supabase project
@@ -230,6 +251,7 @@ create table collection_entry (
   aired_episodes integer not null default 0,
   favorite boolean not null default false,
   genres text not null default '',
+  genre_ids text not null default '',
   runtime_minutes integer,
   added_at_epoch_ms bigint not null,
   updated_at_epoch_ms bigint not null,
@@ -364,6 +386,8 @@ create table episode_play (
   watched_at_epoch_ms bigint not null,
   updated_at_epoch_ms bigint not null,
   deleted boolean not null default false,
+  rewatch boolean not null default false, -- only ever set, even by a stale write (#1680); see 20261222000000
+  merged boolean not null default false, -- the merge wrote this state, not the person (#1709); see 20261222000000
   primary key (user_id, id)
 );
 
@@ -374,6 +398,9 @@ create policy "own rows only" on episode_play
 create trigger episode_play_lww
   before update on episode_play
   for each row execute function discard_stale_write();
+-- Since 20261222000000 (#1680) this trigger runs `discard_stale_episode_play_write()`
+-- instead: the same rule, plus a `rewatch` mark that a stale write still sets, and the
+-- `merged` rules (#1709): no merge deletion of a marked play, no merge over a removal.
 ```
 
 Notes:
@@ -422,10 +449,40 @@ Notes:
 - No `deleted` filter is applied server-side on select — `SyncEngine` pulls
   tombstoned rows too (so it can propagate the delete locally) and relies on
   `updated_at_epoch_ms` for the `since` filter, same as every other row.
+- `display_preferences` (EPIC 51, ADR 0036, #643) is the Display Preferences
+  group of `appSettings` as **one row per account**, primary key `user_id`:
+  the ten members, one `updated_at_epoch_ms` stamp for the group, and no
+  `deleted` column, since the group is never removed. Device switches are not in
+  it. Migration `20261228000000_display_preferences_sync.sql`, which also makes
+  the entitlement gate and the privileges (#799); pgTAP in
+  `supabase/tests/database/display_preferences_rls.test.sql`. Sync holds no
+  `delete` grant on it: a hard delete leaves no tombstone, so other devices would
+  keep their copy and one would write it back. Erasing the account removes the
+  row through the `auth.users` cascade.
+- `muted_genre_choice` and `muted_genre` (EPIC 51, ADR 0036, #644) are the Muted
+  Genres marker and decisions. The marker is one row per account with no
+  `deleted`: it is never removed, only written again. A decision is keyed by
+  `(media_type, genre_id)`, and a tombstone (`deleted`) is an unmute, which has to
+  travel as a row, because a plain delete leaves no timestamp for the other device to
+  lose to. Decisions are ordinary last-write-wins rows, sent by the ordinary upsert.
+  Migration `20261229000000_muted_genres_sync.sql`, gate and privileges included
+  (#799); pgTAP in
+  `supabase/tests/database/muted_genres_rls.test.sql`. The marker keeps the **earliest**
+  choice, not the latest (#813): `discard_later_choice()` (migration
+  `20261230000000_muted_genre_choice_earliest.sql`, pgTAP in
+  `supabase/tests/database/muted_genre_choice_earliest.test.sql`) discards a push whose
+  `(updated_at_epoch_ms, defaults_at_choice)` is later, and the device applies the same
+  order in `MutedGenreChoiceOrder`. A stamp of `0` (a legacy conversion) yields to any
+  dated choice. The effective set is computed on
+  the device, never on the server: `muted(g) = decision(g)?.let { !deleted } ?: (g in
+  marker.defaults)`.
 
 ## How a sync cycle works (EPIC 39, ADR 0020)
 
-`SyncEngine.syncNow()` runs, under one mutex: **owner check, push, pull, reconcile**.
+`SyncEngine.syncNow()` runs, under one mutex: **owner check, read a dirty
+Display Preferences group, push, pull, reconcile**. The read is the one
+table-specific step (ADR 0036, #643), and it is described under **Read before
+push** below.
 
 **Owner check.** `syncState.ownerAccountId` is the account this database's user
 data belongs to. No owner (a fresh install, or any install from before it
@@ -436,6 +493,128 @@ uploads rewatch history from before plays synced. A *different* account returns
 `resolveAccountChange(DiscardLocalData | MergeLocalDataIntoAccount)`. Plain
 sign-out keeps the owner. `resyncEverything()` is the repair path: forget the
 cursors, mark everything dirty, run a normal cycle.
+
+**Read before push (ADR 0036, #643, #801).** A dirty Display Preferences group is
+read from the account before the push, so a device that has never seen the
+account cannot push its defaults over the account's values. This is the cycle's
+only table-specific ordering. The read is `SyncBackend.pullAs` restricted to that
+table, always from the beginning (it is one row per account, so one page), and
+it does not move the cursor: the main pull does that at the end, as for every
+table. What happens next depends on the stamps, not on the cursor:
+
+**The Muted Genres marker is read first too (#644), but it is not merged.** It is
+an earliest-choice snapshot (#813) sent by the ordinary upsert, never the Display
+Preferences compare-and-set. A dirty marker is read from the account before the
+push (from its cursor, or from the beginning when it is stamped `0`, a converted
+legacy list) and that page is applied under the earliest-choice order
+(`MutedGenreChoiceOrder`): the account's marker wins only when it is the earlier
+choice, and a clean local marker that is strictly earlier is marked dirty so the next cycle sends it back. The push then sends the local one only if it is still
+dirty and still the version that read saw: a marker written after the read
+waits, dirty, for the next cycle (#814). Decisions are not read first: each one is its own row. Before any of
+that, at the start of every cycle, the device converts its own legacy
+`appSettings.mutedGenres` string if it has not yet (`PendingLocalConversion`,
+bound by `:app:shared` to the settings feature): a marker pulled from the account
+would otherwise make the conversion believe the person had already chosen, and a
+custom list made before sync existed would be lost. A pulled marker replaces the
+local one whole, snapshot included (#813); only a backup restore pins a converted
+list's kept defaults as decisions first (#814, ADR 0036 "Conversion").
+
+- The account has no group: the local group is sent as it is.
+- The account's group is newer than the local unsent edits, or the local group
+  is stamped `0` (the `26.sqm` backfill; a legacy restore raises a null or zero
+  stamp to `1` and otherwise keeps the local stamp, so a restored group is never
+  stamped `0`): the account's group is applied whole and clean, and
+  nothing is sent.
+- Otherwise the two are merged **for the push only**: a member this device
+  changed since the account last saw the group keeps this device's value, every
+  other member takes the account's, with the local stamp. The merged values are written to the row,
+  clean, only once the push has landed and only if the group is still what was
+  read, by stamp and by value (a legacy restore can change values and keep the
+  stamp). `animationsEnabled` is the exception: the OS reduce-motion default
+  written during the upload is not a change, so it is kept and the group is
+  still marked clean; only a write that marked it after the read (a restore)
+  holds it to the read. Until then the dirty row holds only this device's own edits, so a cycle
+  that stops part-way never leaves an account value looking like a local choice.
+
+A group that becomes dirty after the read (an edit while an earlier table is
+uploading) is not sent by that cycle; the next one reads the account first. The
+main pull replaces a clean, stamp-`0` or older group whole and leaves a dirty
+group with newer or equal unsent edits as it is. After the read the engine asks
+the remote switch and the session again, and every request of the cycle is bound
+to the account it started with (`pushAs`/`pullAs`): a sign-in landing mid-cycle
+answers `AccountChanged` and nothing is sent with the other account's token.
+
+**The group's write is a compare-and-set (#801).** The merge is only right while
+the account still holds the copy it was made against, so the group is never
+upserted. With no account copy at the read it is a plain insert (a row created
+since fails `23505`); otherwise a `PATCH ...?server_seq=eq.<seq>` with
+`Prefer: return=representation`, where `<seq>` is the `server_seq` the read saw
+(the read page's cursor). Another device's write in between moves `server_seq`,
+the update matches nothing and answers `[]`. Either miss writes nothing, leaves
+the group dirty and ends the cycle as `Success(displayPreferencesDeferred =
+true)`. So does an update the last-write-wins trigger discards (the server clock
+behind the stored stamp): it still matches the filter and comes back, but with
+the `server_seq` it had, and only a new `server_seq` counts as landed. The miss
+itself clears nothing; the main pull that follows applies the normal stamp rules,
+so a newer account group still replaces the local one whole and clean, and a
+deferred cycle can end with a clean group and nothing left to merge. Otherwise
+the next cycle reads and merges again. Without it, a group from another device with a
+lower stamp than this device's unsent edit would be overwritten by values this
+device read before that group existed. The group is sent last, after the
+library.
+
+**The group never holds up the library (#801).** If the read fails (a failure
+of that one table), the group is skipped for the cycle, stays dirty, and the
+library is pushed as usual; the outcome is `Success(displayPreferencesDeferred =
+true)` when the rest of the cycle, the library push and the main pull,
+completes. If the same table error recurs on the main pull, the cycle ends in a
+failure instead, and the coordinator retries it as it retries any failure. The skip itself clears nothing, but the main pull that follows applies
+the normal stamp rules: a newer account group replaces the local one whole and
+clean, so the cycle can end deferred with a clean group and no pending merge.
+Cancellation and an account switch still end the cycle. A project without the
+table (its migration not applied) answers PostgREST's `404`/`PGRST205`: the
+read and the main pull take it as an empty table and leave its cursor where it
+was, the write is a miss, and the library's pull, reconciliation and cursors
+complete. Any other failure of the main pull still moves no cursor.
+
+**A deferred cycle schedules no retry.** `Success(displayPreferencesDeferred =
+true)` is a success to `SyncCoordinator`: it ends the retry loop, and nothing
+re-runs the cycle for the group alone. The group stays dirty and the next
+normal trigger (foreground, a change, periodic, manual) sends it. A deferred
+cycle that also pushed library rows lowers the pending count the coordinator
+watches (the dirty group is still counted), which can start one more
+change-triggered cycle after the rate limit; it is one cycle, not a loop. That is deliberate: on a project without the table
+every cycle defers, and a retry would loop every 15 minutes for nothing.
+
+**Which members changed (#801).** Each stamped setter marks its member in a
+bitmask; a legacy (unstamped) restore marks the members it changes, and a
+stamped restore that wins marks every member, because it replaces the group as
+a unit: a restored value equal to the local one must still win over an older
+account group. A pull that writes the
+group clean clears the mask. A push that lands marks the group clean and leaves
+the stored mask row as it was: a clean group ignores that row, so a nonzero
+stored value after a landed push is not a failed push. The row is rewritten
+only when an edit during the upload keeps the group
+dirty, the account still has every member that was sent, so their marks are
+retired and only the members marked since the engine read the group stay
+marked. A member changed during the upload keeps its mark even when it ends at
+the value that was sent, because that edit can be newer than the account's
+copy by the next merge. Which members were marked since the read is a second
+reserved row, `_displayPreferencesMarkedSinceRead`, emptied just before the
+read. The mask lives in `syncCursor` under the reserved name
+`_displayPreferencesDirtyMembers` (no migration number was free; a column can
+replace it once one is). `loadCursors` reads only table keys, so neither row is
+a cursor; `resetCursors` (owner change, resync, the weekly full pull) leaves
+both alone; Delete all data removes them. It means something only while the group is
+dirty, and a dirty group without it (an older build's edit, the backfill) falls
+back to "every member that differs from its first-run value". Owner adoption
+and "resync everything" add the members that differ from their first-run value
+to the marks; a group that is already dirty keeps the marks it has, including
+one on a member changed back to its first-run value, so that member still
+keeps its local value at the next merge.
+
+One cost is accepted: an unsent edit to one member is replaced by an account
+group that is newer than it, because the group is one row with one stamp.
 
 **Push.** Table by table, parents first, at most 500 rows per request. Bodies
 carry `null` explicitly (`"rating":null`) because PostgREST's merge-duplicates
@@ -448,7 +627,8 @@ the request was on the wire is sent next time.
 looped until an **empty** page: Supabase's `max_rows` cuts a response silently,
 so a short page does not mean finished. Each page is applied in one
 transaction. A pulled row replaces a local one when the local row is clean or
-the pulled one is strictly newer than unsent edits; a winning `collectionEntry`
+the pulled one is strictly newer than unsent edits (the Muted Genres marker is the
+exception: the earliest choice wins, dirty or not, #813); a winning `collectionEntry`
 takes user fields only (favorite, rating, note, tombstone, add date) and keeps
 this device's snapshot fields.
 
@@ -457,8 +637,13 @@ episode with `seen = 1` and no live play gets one at the tick's timestamp, and
 an episode with `seen = 0` has its plays tombstoned; near-simultaneous
 duplicate plays of one episode from different devices (within 5 minutes) are
 merged down to the earliest, so a race between two unsynced ticks does not
-read as a rewatch (issues #87/#97, ADR 0013's 2026-09-28 amendment); and
-`airedEpisodes` is raised to the number ticked. Only then do the six cursors
+read as a rewatch (issues #87/#97, ADR 0013's 2026-09-28 amendment), except a
+play recorded with "watched again", which always stays, and the earliest play
+without that mark, which a rewatch from a slow clock can precede (#1680). The
+merge's own tombstones are provisional (`merged`, #1709): it decides over every
+play the person has not removed, so the answer does not depend on which device
+synced first, and the server keeps it from deleting a marked play or undoing a
+removal by the person; and `airedEpisodes` is raised to the number ticked. Only then do the six cursors
 move, in one transaction. A pull that fails anywhere moves none of them.
 
 **Cursors** are `syncCursor(tableName, seq)`: one row per table, the last
@@ -627,6 +812,116 @@ Every outbound request from both functions has a 10 s deadline.
 A lapse takes effect when the current token expires (`jwt_expiry`, one hour)
 or `sync_until` passes, whichever is first. Server rows are kept, read-locked,
 and readable again after a renewal.
+
+### What the client does with it (#279)
+
+The client half lives in `:core:sync` and `:core:billing`, joined in
+`app/shared/.../di/BillingSyncBridge.kt` (`:core:sync` still never depends on
+`:core:billing`).
+
+- **The claim is read, not verified.** `SupabaseSyncBackend.syncGrantedUntil()`
+  decodes `sync_until` from the access token's payload (`SupabaseClaims.kt`);
+  anything malformed reads as no grant. That is enough: the server verifies the
+  same token and compares the same claim on every request, so a forged claim
+  buys a patched client a 403 and nothing else.
+- **No grant, no cycle.** Before anything else — before adopting the account,
+  before resolving an account change with Discard or Merge, before a push —
+  `SyncEngine` checks the claim against the device clock. A token that has
+  expired grants nothing whatever its claim says (the server refuses it). If
+  the claim is missing or past, the engine renews the session **once** (the
+  token may predate a purchase, made on this device or another) and checks
+  again; still nothing is `SyncOutcome.NotEntitled`, with no table request
+  sent, nothing recorded as a failure, and `lastSyncedAt` untouched. A token
+  within a minute of expiry is renewed first even when it grants, because the
+  cycle's first request would renew it anyway and a renewal without the claim
+  must show up here, before the library is touched. This is what keeps the
+  silent `200 []` from ever reading as a successful sync. The renewal only
+  happens once the client gate (`EntitlementGate`) has already said yes, so a
+  user who never paid costs no refresh — except under `SYNC_ENTITLEMENT_OVERRIDE`
+  against a server with no `entitlement` row, which renews once per cycle.
+- **One account per cycle.** A cycle stops, before an owner check, a discard,
+  a merge or a push, if a renewal hands it another account's session (a
+  sign-in landed meanwhile). `resolveAccountChange` and `deleteAccount` are
+  bound to the account signed in when they are called: if another one signs in
+  before they run, they apply nothing and answer `AccountChanged`.
+- **A refused push.** The backend turns a push answered 403 + `42501` into
+  `SyncWriteRefusedException`. The engine reads it as `NotEntitled` only if the
+  credentials *now* carry no live claim (it ran out mid-cycle, or a 401 renewal
+  minted a token without one); with a live claim it stays
+  `Failed(Unauthorised)` — co-watch forgeries get the same 403/`42501`. After the
+  pull the claim is checked once more, without renewing (a renewal could grant
+  again and hide that pages were read without one), so a grant that lapsed
+  mid-pull does not advance "last synced" either.
+- **`SupabaseEntitlementProvider`** (`:core:billing`, every platform) is bound by
+  `billingModule` whenever `SYNC_ENTITLEMENT_OVERRIDE` is not set, over the
+  `EntitlementSource` the bridge builds on the sync backend (the backend's own
+  session and refresh lock: GoTrue rotates refresh tokens, so a second refresher
+  would break the first). A live claim is `Active` with no request; otherwise
+  `GET /rest/v1/entitlement?select=active,expires_at` decides (`active` and
+  `expires_at` null or future → `Active`, else `Inactive`); a failed read is
+  `Unknown`, which is not a grant. Signed out is `Inactive`.
+- **After a purchase**, `EntitlementProvider.refreshAfterPurchase()` polls that
+  row with backoff (8 reads, about 40 s; `PurchasePolling`) until it is active,
+  **then** renews the session, and returns `Active` once the new token carries
+  the claim. It answers `Unknown` ("processing", not a failure) if the webhook
+  has not landed within the budget, if the renewal fails or brings no claim, or
+  if another account signs in while it polls or renews (the wait is bound to
+  the buyer's account id, so the same account renewing its token is fine); and
+  `Inactive` when there is no account at all. The paywall (a later PR) calls it
+  when the store reports the purchase done.
+- **Delete account**: `SyncEngine.deleteAccount()` reads the signed-in account
+  before anything else → `SyncBackend.deleteAccount(accountId)` → `POST
+  /functions/v1/delete-account` with that account's token; if another account
+  has signed in by then, nothing is sent. On 200 the session is cleared
+  **locally** if it is still that account's (no `/logout`: the user is gone), and then this
+  device's library is **erased** if it belongs to the account being deleted. If it
+  belongs to another account (signed in over and not yet resolved), nothing local
+  is erased and the library keeps its owner (`DeletedOtherAccountsLibraryKept`):
+  that account can still sync and its unsent edits are not lost (#1372). Only the
+  last failure is cleared, so a session-expired notice does not outlive the
+  deleted sign-in. The
+  erase goes through `AccountLocalDataEraser` — the same
+  erase as Settings' "Delete all data" (`DeleteAllDataUseCase`, bound by
+  `accountDeletionBridgeModule` in `:app:shared`, the same join as
+  `TitleRefresher`; `:core:sync` cannot depend on settings). Erasing clears the
+  library, the sync cursors and the `syncState` row, so the next sign-in is a
+  first sync with nothing to ask about. The person must be told before this
+  runs, and the confirmation must say whether the library on this device is
+  theirs (erased) or another account's (kept): the copy is the calling UI's
+  (none exists yet). Tracked for the UI in a follow-up issue.
+  Before the request goes out, a library that never synced is adopted by the
+  account that asked (owner recorded, every row marked for upload: what its
+  first sync would do), so the library has an owner on disk whatever happens
+  next, a killed process included. A failed server call leaves the library's
+  data untouched; adopted or not, the same account's next sync does what it
+  would have done anyway. It can still sign the device out: a 401 renews the
+  session, and a rejected refresh token clears it, as any renewal does. If the
+  server confirmed and the erase then throws, the account is gone regardless:
+  the engine drops the cursors and the last failure, and reports
+  `DeletedLocalDataNotErased(reason)`, not `Failed`. The erase is one
+  transaction, so whether it throws, is cancelled or the process dies, the
+  library keeps its owner: any other account that signs in next gets
+  `AccountChanged` and chooses; it never adopts and uploads the leftover
+  library unasked. The outcome is `AccountDeletionOutcome`: `Deleted`,
+  `DeletedLocalDataNotErased(reason)`, `DeletedOtherAccountsLibraryKept`,
+  `NotSignedIn`, `AccountChanged` (another
+  account signed in before the deletion could start; nothing was deleted, so
+  ask again for the account now signed in) or `Failed(reason)`. None carries
+  text to show.
+  Signing out (as opposed to deleting) still keeps the library; ADR 0019.
+
+**Against a project without the `20261126…` migrations** no token ever
+carries `sync_until`, so this client reports `NotEntitled` on every cycle even
+with the override. Run against the local stack, or apply the migrations first
+(#282).
+
+`FakeSupabaseServer` models all of it: JWT-shaped tokens
+(`FakeSupabaseServer.accessToken(userId, syncUntil)`), the claim gate on every
+synced table, `entitlement` (own row readable, writes refused), tokens minted
+with the claim the hook would stamp at that moment (`grantEntitlement` /
+`revokeEntitlement` reach only tokens minted afterwards), and `delete-account`
+(the still-valid token then gets 409 / `23503`). `signUp` defaults to an
+entitled user; pass `entitled = false` for one who never paid.
 
 **Developing against a project with these migrations**: `SYNC_ENTITLEMENT_OVERRIDE=true`
 only opens the *client* gate. The server now also needs an `entitlement` row

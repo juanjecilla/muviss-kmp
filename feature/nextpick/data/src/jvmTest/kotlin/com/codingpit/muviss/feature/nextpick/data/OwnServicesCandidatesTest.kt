@@ -10,6 +10,7 @@ import com.codingpit.muviss.feature.nextpick.domain.PickCandidates
 import com.codingpit.muviss.feature.nextpick.domain.PickContext
 import com.codingpit.muviss.feature.settings.api.TasteItem
 import com.codingpit.muviss.feature.settings.api.TasteKind
+import com.codingpit.muviss.feature.settings.api.TasteProfileApi
 import com.codingpit.muviss.models.Genre
 import com.codingpit.muviss.models.MediaId
 import com.codingpit.muviss.models.MediaType
@@ -86,6 +87,23 @@ class OwnServicesCandidatesTest {
         fill = { fill },
         region = { region },
         missing = { notFound },
+        metadata = { CountingMetadata() },
+    )
+
+    /** The backlog for one person's [taste], so a test can save a service a region lists under another id. */
+    private fun backlogFor(
+        taste: TasteProfileApi,
+        region: String,
+        library: FakeLibrary,
+        lookup: WatchProviderLookup,
+    ): PickCandidates = OwnServicesCandidates(
+        inner = CollectionBacklogCandidates({ library }, genreIds, fixedClock),
+        taste = { taste },
+        lookup = { lookup },
+        fill = { FailingFill },
+        region = { region },
+        missing = { NotFoundTitles(fixedClock) },
+        metadata = { CountingMetadata() },
     )
 
     @Test
@@ -96,6 +114,28 @@ class OwnServicesCandidatesTest {
         val picked = backlog(library, lookup).gather(onMyServices, PickContext(online = true))
 
         assertEquals(listOf(MediaId.tmdbMovie("1")), picked.map { it.id })
+    }
+
+    @Test
+    fun `a_saved_amazon_9_matches_a_title_cached_on_its_spanish_id_119`() = runTest {
+        val library = FakeLibrary(listOf(libraryTitle(movie("5"), WatchStatus.NOT_STARTED)))
+        val lookup = FakeLookup(mapOf(MediaId.tmdbMovie("5") to ("ES" to setOf("119"))))
+        val amazon = FakeTasteProfile(listOf(TasteItem(TasteKind.SERVICE, "9", "Amazon Prime Video")))
+
+        val picked = backlogFor(amazon, "ES", library, lookup).gather(onMyServices, PickContext(online = true))
+
+        assertEquals(listOf(MediaId.tmdbMovie("5")), picked.map { it.id })
+    }
+
+    @Test
+    fun `a_saved_paramount_531_matches_a_title_cached_on_its_US_id_2303`() = runTest {
+        val library = FakeLibrary(listOf(libraryTitle(movie("6"), WatchStatus.NOT_STARTED)))
+        val lookup = FakeLookup(mapOf(MediaId.tmdbMovie("6") to ("US" to setOf("2303"))))
+        val paramount = FakeTasteProfile(listOf(TasteItem(TasteKind.SERVICE, "531", "Paramount+")))
+
+        val picked = backlogFor(paramount, "US", library, lookup).gather(onMyServices, PickContext(online = true))
+
+        assertEquals(listOf(MediaId.tmdbMovie("6")), picked.map { it.id })
     }
 
     @Test
@@ -171,6 +211,7 @@ class OwnServicesCandidatesTest {
             fill = { NoFill },
             region = { "US" },
             missing = { NotFoundTitles(fixedClock) },
+            metadata = { CountingMetadata() },
         )
 
         val picked = source.gather(onMyServices, PickContext(online = true))
@@ -188,6 +229,7 @@ class OwnServicesCandidatesTest {
             fill = { FailingFill },
             region = { "US" },
             missing = { NotFoundTitles(fixedClock) },
+            metadata = { metadata },
         )
 
         val picked = source.gather(
@@ -196,7 +238,8 @@ class OwnServicesCandidatesTest {
         )
 
         assertEquals(listOf(MediaId.tmdbMovie("7")), picked.map { it.id })
-        assertEquals(mapOf("recommendations" to 1, "similar" to 1), metadata.requests, "the filter adds no request of its own")
+        // The liked services are resolved against the region's catalogue, cold here: one request per type, then reused.
+        assertEquals(mapOf("recommendations" to 1, "similar" to 1, "catalogue" to 2), metadata.requests)
     }
 
     @Test

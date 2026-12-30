@@ -1,4 +1,4 @@
-@file:OptIn(androidx.compose.ui.test.ExperimentalTestApi::class)
+@file:OptIn(androidx.compose.ui.test.ExperimentalTestApi::class, coil3.annotation.ExperimentalCoilApi::class, kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 
 package com.codingpit.muviss.storeshot
 
@@ -24,8 +24,8 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToKey
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
-import androidx.compose.ui.test.runSkikoComposeUiTest
 import androidx.compose.ui.test.swipe
+import androidx.compose.ui.test.v2.runSkikoComposeUiTest
 import androidx.compose.ui.unit.Density
 import coil3.asImage
 import coil3.compose.AsyncImagePreviewHandler
@@ -37,6 +37,7 @@ import com.codingpit.muviss.core.database.DatabaseDriverFactory
 import com.codingpit.muviss.core.network.MetadataProvider
 import com.codingpit.muviss.core.sync.SyncAvailability
 import com.codingpit.muviss.di.appModules
+import com.codingpit.muviss.di.dropSharedSingletons
 import com.codingpit.muviss.feature.collection.api.CollectionApi
 import com.codingpit.muviss.feature.onboarding.api.OnboardingApi
 import com.codingpit.muviss.feature.profile.domain.ProfileRepository
@@ -116,6 +117,8 @@ class StoreShotTest {
     }
 
     private fun startGraph(catalog: StoreShotCatalog): Koin {
+        // Before anything is resolved: a cached singleton belongs to whichever graph resolved it first (#1130).
+        dropSharedSingletons()
         val directory = createTempDirectory("muviss-storeshot").toFile()
         return startKoin {
             modules(

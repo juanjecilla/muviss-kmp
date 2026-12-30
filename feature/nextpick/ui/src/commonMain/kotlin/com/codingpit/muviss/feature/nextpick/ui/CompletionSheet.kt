@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -16,6 +15,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.codingpit.muviss.core.designsystem.layout.MuvissModalBottomSheet
 import com.codingpit.muviss.feature.nextpick.ui.generated.resources.Res
 import com.codingpit.muviss.feature.nextpick.ui.generated.resources.nextpick_sheet_body
 import com.codingpit.muviss.feature.nextpick.ui.generated.resources.nextpick_sheet_not_now
@@ -35,7 +35,7 @@ fun CompletionSheetHost(viewModel: CompletionPromptViewModel, onWhatsNext: (anch
     val visible by viewModel.visible.collectAsStateWithLifecycle()
     val anchor by viewModel.anchor.collectAsStateWithLifecycle()
     if (!visible) return
-    ModalBottomSheet(onDismissRequest = viewModel::dismiss) {
+    MuvissModalBottomSheet(onDismissRequest = viewModel::dismiss) {
         CompletionSheetContent(
             onWhatsNext = {
                 viewModel.dismiss()

@@ -130,6 +130,8 @@ class EpisodePlayMigrationTest {
                     updatedAtEpochMs = it,
                     isDirty = true,
                     deleted = false,
+                    rewatch = false,
+                    merged = false,
                 )
             }
 
@@ -186,6 +188,8 @@ class EpisodePlayMigrationTest {
                 updatedAtEpochMs = 4_000,
                 isDirty = true,
                 deleted = false,
+                rewatch = false,
+                merged = false,
             )
         }
         assertEquals(

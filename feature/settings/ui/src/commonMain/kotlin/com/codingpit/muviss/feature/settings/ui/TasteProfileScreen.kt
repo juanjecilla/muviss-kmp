@@ -3,12 +3,14 @@ package com.codingpit.muviss.feature.settings.ui
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -17,6 +19,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.codingpit.muviss.core.designsystem.component.MuvissTopBar
 import com.codingpit.muviss.core.designsystem.theme.MuvissSpacing
 import com.codingpit.muviss.feature.settings.api.TasteKind
 import com.codingpit.muviss.feature.settings.ui.generated.resources.Res
@@ -47,31 +50,41 @@ const val TASTE_GENRES_RETRY_TAG = "tasteGenresRetry"
 fun tasteOptionTag(option: TasteOption): String = "tasteOption-${option.item.id}"
 
 @Composable
-fun TasteProfileScreen(viewModel: TasteProfileViewModel) {
+fun TasteProfileScreen(viewModel: TasteProfileViewModel, onBack: () -> Unit) {
     val state by viewModel.state.collectAsStateWithLifecycle()
-    TasteProfileContent(state = state, onToggle = viewModel::onToggle, onRetryGenres = viewModel::retryGenres)
+    TasteProfilePage(state = state, onToggle = viewModel::onToggle, onRetryGenres = viewModel::retryGenres, onBack = onBack)
+}
+
+/**
+ * The screen with its top bar. Its own function so the golden frames what ships, bar included. The title lives in the
+ * bar, so the list opens on the body text.
+ */
+@Composable
+fun TasteProfilePage(state: TasteProfileUiState, onToggle: (TasteOption) -> Unit, onRetryGenres: () -> Unit, onBack: () -> Unit) {
+    Scaffold(
+        // ScreenInsets already pads the NavHost; see MuvissTopBar.
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        topBar = { MuvissTopBar(title = stringResource(Res.string.taste_profile_title), onBack = onBack) },
+    ) { padding ->
+        TasteProfileContent(state, onToggle, onRetryGenres, Modifier.padding(padding))
+    }
 }
 
 /** Stateless so screenshots and tests render exactly what ships. */
 @Composable
-fun TasteProfileContent(state: TasteProfileUiState, onToggle: (TasteOption) -> Unit, onRetryGenres: () -> Unit = {}) {
+fun TasteProfileContent(state: TasteProfileUiState, onToggle: (TasteOption) -> Unit, onRetryGenres: () -> Unit = {}, modifier: Modifier = Modifier) {
     if (state.loading) {
-        Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
+        Column(modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
             CircularProgressIndicator(Modifier.padding(top = MuvissSpacing.xxl))
         }
         return
     }
     LazyColumn(
-        Modifier.fillMaxSize().padding(horizontal = MuvissSpacing.l).testTag(TASTE_PROFILE_LIST_TAG),
+        modifier.fillMaxSize().padding(horizontal = MuvissSpacing.l).testTag(TASTE_PROFILE_LIST_TAG),
         verticalArrangement = Arrangement.spacedBy(MuvissSpacing.xs),
     ) {
         item {
-            Text(
-                stringResource(Res.string.taste_profile_title),
-                style = MaterialTheme.typography.headlineSmall,
-                modifier = Modifier.padding(top = MuvissSpacing.l, bottom = MuvissSpacing.xs),
-            )
-            Text(stringResource(Res.string.taste_profile_body), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(stringResource(Res.string.taste_profile_body), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = MuvissSpacing.l))
         }
         chipSection(Res.string.taste_section_genres_movies, state.movieGenres, onToggle)
         chipSection(Res.string.taste_section_genres_tv, state.tvGenres, onToggle)

@@ -87,4 +87,5 @@
     <string name="nothing_snoozed">Nada pospuesto</string>
     <string name="nothing_snoozed_body">Los títulos que pospongas en el triaje esperan aquí hasta el día en que vuelven.</string>
     <string name="unsnooze">Dejar de posponer</string>
+    <string name="triage_more_actions">Más opciones</string>
 </resources>

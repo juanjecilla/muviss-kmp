@@ -1,3 +1,5 @@
+@file:OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+
 package com.codingpit.muviss.feature.settings.data
 
 import app.cash.sqldelight.async.coroutines.awaitAsList
@@ -33,6 +35,7 @@ class TombstoneBackupTest {
         dispatchers,
         FakeClock(9_000L),
         AppVersion("1.2.3", 42L),
+        database,
     )
 
     private fun restorer(database: MuvissDatabase) = SqlDelightBackupRestorer(database, dispatchers)
@@ -240,11 +243,12 @@ class TombstoneBackupTest {
             note = null,
             revisitWillingness = null,
             coWatchPinned = false,
+            genreIds = "",
         )
     }
 
     private suspend fun seedPlay(database: MuvissDatabase, updatedAt: Long, deleted: Boolean = false) {
-        database.episodePlayQueries.upsert(PLAY_ID, EPISODE, MATRIX, 1_000L, updatedAt, false, deleted)
+        database.episodePlayQueries.upsert(PLAY_ID, EPISODE, MATRIX, 1_000L, updatedAt, false, deleted, false, false)
     }
 
     private suspend fun seedSnooze(database: MuvissDatabase, updatedAt: Long, deleted: Boolean = false) {

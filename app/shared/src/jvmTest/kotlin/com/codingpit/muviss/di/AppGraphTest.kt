@@ -9,9 +9,16 @@ import com.codingpit.muviss.core.common.review.ReviewPrompter
 import com.codingpit.muviss.core.common.secrets.InMemorySecretStore
 import com.codingpit.muviss.core.common.secrets.SecretStore
 import com.codingpit.muviss.core.database.DatabaseDriverFactory
+import com.codingpit.muviss.core.database.MuvissDatabase
 import com.codingpit.muviss.core.database.PersistenceStatus
+import com.codingpit.muviss.core.network.MetadataLocale
 import com.codingpit.muviss.core.network.MetadataProvider
+import com.codingpit.muviss.core.network.MutableMetadataLocale
+import com.codingpit.muviss.core.sync.AccountLocalDataEraser
 import com.codingpit.muviss.core.sync.AutomaticSyncSettings
+import com.codingpit.muviss.core.sync.NoOpAccountLocalDataEraser
+import com.codingpit.muviss.core.sync.NoOpPendingLocalConversion
+import com.codingpit.muviss.core.sync.PendingLocalConversion
 import com.codingpit.muviss.core.sync.SyncCoordinator
 import com.codingpit.muviss.core.sync.SyncEngine
 import com.codingpit.muviss.feature.collection.api.CollectionApi
@@ -38,15 +45,22 @@ import com.codingpit.muviss.review.ReviewPromptOnCompletion
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.koin.core.Koin
 import org.koin.core.context.startKoin
 import org.koin.core.context.stopKoin
+import org.koin.core.module.Module
+import org.koin.dsl.bind
 import org.koin.dsl.module
 import kotlin.io.path.createTempDirectory
 import kotlin.test.AfterTest
 import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
+import kotlin.test.assertNotSame
+import kotlin.test.assertNull
 
 /**
  * Assembles the real app graph and resolves every feature's public contract.
@@ -81,14 +95,16 @@ class AppGraphTest {
         koin = null
     }
 
-    private fun startGraph(): Koin {
+    private fun startGraph(overrides: Module = module {}): Koin {
+        // Before anything is resolved: a cached singleton belongs to whichever graph resolved it first (#1130).
+        dropSharedSingletons()
         val directory = createTempDirectory("muviss-app-graph").toFile()
         val app = startKoin {
             modules(
                 appModules + module {
                     single { DatabaseDriverFactory(directory) }
                     single<SecretStore> { InMemorySecretStore() }
-                },
+                } + overrides,
             )
         }
         koin = app.koin
@@ -113,6 +129,11 @@ class AppGraphTest {
         assertNotNull(koin.get<ListsApi>())
         assertNotNull(koin.get<CoWatchApi>())
         assertNotNull(koin.get<SyncEngine>())
+        // ADR 0019: the seam that deleting the account erases through. If the bridge
+        // did not bind it, the deletion would silently keep the library.
+        // Not the no-op default: missing, or ordered before syncModule, the bridge would let an account
+        // deletion report success while keeping the library.
+        assertNotSame<AccountLocalDataEraser>(NoOpAccountLocalDataEraser, koin.get<AccountLocalDataEraser>())
         // Bound by `databaseModule` rather than by `MuvissApp`'s own module, so
         // that it exists on the platforms that start Koin before Compose — this
         // test's `startGraph` is the shape of those entry points, and it is the
@@ -145,6 +166,36 @@ class AppGraphTest {
         assertNotNull(koin.get<CompletionPromptStore>())
         // EPIC 51 (#403): the Next Pick preferences are bound by settings:data and read by the Pick Session (#400).
         assertNotNull(koin.get<NextPickPreferences>())
+    }
+
+    /**
+     * Sync converts a legacy Muted Genres list before it reads the account (#814): only the assembled graph shows
+     * that the seam reaches the settings repository rather than `:core:sync`'s no-op, which a module reorder
+     * would bring back with every other test green.
+     */
+    @Test
+    fun `the sync pending local conversion converts a legacy muted genres list`() = runTest {
+        // SettingsLocaleSync starts with the graph and converts once, from its settings flow's onStart, before its
+        // first emission. Its region starts at a value no settings row holds, so the first emission is visible:
+        // once it has landed, that startup conversion is done and cannot convert what is seeded below (#814).
+        val locale = MutableMetadataLocale(initialRegion = STARTUP_SENTINEL)
+        val koin = startGraph(module { single { locale } bind MetadataLocale::class })
+        val startupDeadline = System.currentTimeMillis() + STARTUP_TIMEOUT_MS
+        while (locale.region == STARTUP_SENTINEL && System.currentTimeMillis() < startupDeadline) Thread.sleep(10)
+        assertNotEquals(STARTUP_SENTINEL, locale.region, "the startup settings collector never emitted")
+
+        val converter = koin.get<PendingLocalConversion>()
+        // Not the no-op default: ordered before syncModule, the bridge would leave sync pulling over an unconverted list.
+        assertNotSame<PendingLocalConversion>(NoOpPendingLocalConversion, converter)
+        val database = koin.get<MuvissDatabase>()
+        database.appSettingsQueries.ensureRow()
+        database.appSettingsQueries.updateMutedGenres("movie:27:Horror")
+        assertNull(database.mutedGenreChoiceQueries.select().executeAsOneOrNull(), "nothing else has converted it")
+
+        converter.convert()
+
+        assertNotNull(database.mutedGenreChoiceQueries.select().executeAsOneOrNull(), "the marker")
+        assertEquals(false, database.mutedGenreQueries.selectOne("movie", 27L).executeAsOneOrNull()?.deleted, "the listed genre is a live decision")
     }
 
     /** The Next Pick section of Settings (#403): its view model takes two contracts, so it resolves from the real graph. */
@@ -223,5 +274,11 @@ class AppGraphTest {
             assertNotNull(koin.get<ListsApi>())
             assertNotNull(koin.get<CoWatchApi>())
         }
+    }
+
+    private companion object {
+        /** A region no settings row holds: see the pending local conversion test. */
+        const val STARTUP_SENTINEL = "startup-not-emitted"
+        const val STARTUP_TIMEOUT_MS = 10_000L
     }
 }

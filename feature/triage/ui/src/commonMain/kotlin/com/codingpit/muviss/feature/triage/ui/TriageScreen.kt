@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -20,6 +21,8 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -37,8 +40,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -67,6 +72,7 @@ import com.codingpit.muviss.core.common.flags.SnoozePeriod
 import com.codingpit.muviss.core.common.flags.TriageControlScheme
 import com.codingpit.muviss.core.designsystem.component.EmptyState
 import com.codingpit.muviss.core.designsystem.component.ErrorState
+import com.codingpit.muviss.core.designsystem.component.MuvissTopBar
 import com.codingpit.muviss.core.designsystem.component.PosterImage
 import com.codingpit.muviss.core.designsystem.icon.MuvissIcons
 import com.codingpit.muviss.core.designsystem.text.dateText
@@ -109,6 +115,7 @@ import com.codingpit.muviss.feature.triage.ui.generated.resources.snooze
 import com.codingpit.muviss.feature.triage.ui.generated.resources.snooze_hint
 import com.codingpit.muviss.feature.triage.ui.generated.resources.snoozed
 import com.codingpit.muviss.feature.triage.ui.generated.resources.snoozed_until
+import com.codingpit.muviss.feature.triage.ui.generated.resources.triage_more_actions
 import com.codingpit.muviss.feature.triage.ui.generated.resources.type_movie
 import com.codingpit.muviss.feature.triage.ui.generated.resources.type_tv
 import com.codingpit.muviss.feature.triage.ui.generated.resources.undo_snackbar
@@ -233,18 +240,23 @@ fun TriageScreen(
             // focus traversal before the deck ever sees them.
             .onPreviewKeyEvent { event -> handleKey(event.key, event.type, state, keyActions) },
     ) {
-        Scaffold { padding ->
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(padding),
-            ) {
-                TriageHeader(
+        Scaffold(
+            // ScreenInsets already pads the NavHost; see MuvissTopBar.
+            contentWindowInsets = WindowInsets(0, 0, 0, 0),
+            topBar = {
+                TriageTopBar(
                     onBack = onBack,
                     onOpenSkipped = onOpenSkipped,
                     onOpenSnoozed = onOpenSnoozed,
                     onShowTutorial = viewModel::onShowTutorial,
                 )
+            },
+        ) { padding ->
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(padding),
+            ) {
                 // A seeded deck is a list Next Pick already ranked: there are no genres to narrow it by and no mutes to show.
                 if (!state.seeded) {
                     DeckFilterBar(
@@ -418,38 +430,47 @@ private fun handleKey(
     return true
 }
 
+/**
+ * The deck's top bar: Snoozed is an icon, and the rest sits in one overflow menu, so the title keeps one line on a phone.
+ * Skipped has a skip-forward glyph, not a close X, which reads as dismiss (#1230 review). Each action keeps its label.
+ */
 @Composable
-private fun TriageHeader(
+private fun TriageTopBar(
     onBack: () -> Unit,
     onOpenSkipped: () -> Unit,
     onOpenSnoozed: () -> Unit,
     onShowTutorial: () -> Unit,
 ) {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier.fillMaxWidth().padding(horizontal = MuvissSpacing.s, vertical = MuvissSpacing.xs),
-    ) {
-        IconButton(onClick = onBack) { Icon(MuvissIcons.Back, contentDescription = stringResource(Res.string.action_back)) }
-        Text(
-            text = stringResource(Res.string.fill_library),
-            style = MaterialTheme.typography.titleMedium,
-            // Two lines, not one: beside "How it works" and two icons the Spanish title is cut to "Llena tu b…" on a
-            // 1080px phone (#984). English still fits on one line.
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f).padding(start = MuvissSpacing.xs),
-        )
-        TextButton(onClick = onShowTutorial) { Text(stringResource(Res.string.how_it_works)) }
-        // Icon buttons rather than a third and fourth TextButton (issue
-        // #138): three text actions plus the title wrapped "Fill your
-        // library" to two lines at 412dp. "How it works" stays a labelled
-        // button because it is one-time onboarding copy that would not read
-        // as anything from a glyph alone; Snoozed/Skipped are destinations a
-        // returning user recognises by icon, the same trade `SnoozeButton`
-        // already makes on the card itself.
-        IconButton(onClick = onOpenSnoozed) { Icon(MuvissIcons.Snooze, contentDescription = stringResource(Res.string.snoozed)) }
-        IconButton(onClick = onOpenSkipped) { Icon(MuvissIcons.Skip, contentDescription = stringResource(Res.string.skipped)) }
-    }
+    MuvissTopBar(
+        title = stringResource(Res.string.fill_library),
+        onBack = onBack,
+        actions = {
+            IconButton(onClick = onOpenSnoozed) { Icon(MuvissIcons.Snooze, contentDescription = stringResource(Res.string.snoozed)) }
+            // Two actions, not three: at 412dp a third button leaves the Spanish title too narrow for one line (#1230 review).
+            var menuOpen by remember { mutableStateOf(false) }
+            Box {
+                IconButton(onClick = { menuOpen = true }) { Icon(MuvissIcons.More, contentDescription = stringResource(Res.string.triage_more_actions)) }
+                DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(Res.string.how_it_works)) },
+                        leadingIcon = { Icon(MuvissIcons.Help, contentDescription = null) },
+                        onClick = {
+                            menuOpen = false
+                            onShowTutorial()
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text(stringResource(Res.string.skipped)) },
+                        leadingIcon = { Icon(MuvissIcons.SkipNext, contentDescription = null) },
+                        onClick = {
+                            menuOpen = false
+                            onOpenSkipped()
+                        },
+                    )
+                }
+            }
+        },
+    )
 }
 
 /** Test tag of the chip that lifts muting for the session (ADR 0031). */
