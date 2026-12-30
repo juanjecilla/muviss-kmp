@@ -1,14 +1,17 @@
 package com.codingpit.muviss.feature.settings.data
 
+import com.codingpit.muviss.core.common.locale.SystemLocale
 import com.codingpit.muviss.feature.settings.api.GenreMuting
 import com.codingpit.muviss.feature.settings.api.NotificationsChange
 import com.codingpit.muviss.feature.settings.api.SettingsApi
+import com.codingpit.muviss.feature.settings.api.TasteChoices
 import com.codingpit.muviss.feature.settings.api.ThemeMode
 import com.codingpit.muviss.feature.settings.domain.AppTheme
 import com.codingpit.muviss.feature.settings.domain.GenreCatalog
 import com.codingpit.muviss.feature.settings.domain.MutedGenresCodec
 import com.codingpit.muviss.feature.settings.domain.SetNotificationsEnabledUseCase
 import com.codingpit.muviss.feature.settings.domain.SettingsRepository
+import com.codingpit.muviss.feature.settings.domain.SupportedLocales
 import com.codingpit.muviss.models.GenreKey
 import com.codingpit.muviss.models.MediaSummary
 import kotlinx.coroutines.flow.Flow
@@ -22,6 +25,7 @@ internal class DefaultSettingsApi(
     private val setNotifications: SetNotificationsEnabledUseCase,
     private val session: MutedGenresSession,
     private val genres: GenreCatalog,
+    private val systemLocale: SystemLocale,
 ) : SettingsApi {
 
     override fun observeThemeMode(): Flow<ThemeMode> = repository.observeSettings().map { it.theme.toApi() }
@@ -33,6 +37,10 @@ internal class DefaultSettingsApi(
     override fun observeDeviceBackupEnabled(): Flow<Boolean> = repository.observeSettings().map { it.deviceBackupEnabled }.distinctUntilChanged()
 
     override suspend fun setDeviceBackupEnabled(enabled: Boolean) = repository.setDeviceBackupEnabled(enabled)
+
+    override fun deviceServiceRegion(): String = SupportedLocales.regionOf(systemLocale.languageTag)
+        ?.takeIf { it in TasteChoices.serviceRegions }
+        ?: TasteChoices.FALLBACK_REGION
 
     override fun observeMuting(): Flow<GenreMuting> = combine(repository.observeSettings(), session.showMuted) { settings, showMuted ->
         GenreMuting(

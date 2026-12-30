@@ -138,3 +138,39 @@ class TasteProfileDomainTest {
         assertEquals(listOf(action, netflix), observe().first(), "the row was kept, so unmuting brings it back")
     }
 }
+
+class ServiceRegionTest {
+
+    /**
+     * Drift guard (#1297): a service listed under different ids in two regions must be one same-service group. A new
+     * region that lists a known service under a new id fails here until [TasteChoices.sameService] is updated.
+     */
+    @Test
+    fun every_id_a_service_is_listed_under_is_in_one_same_service_group() {
+        val byLabel = TasteChoices.serviceRegions.flatMap { TasteChoices.servicesFor(it) }.groupBy { it.label }
+        for ((label, items) in byLabel) {
+            val ids = items.map { it.value.toInt() }.toSet()
+            for (id in ids) {
+                assertTrue(ids.all { it in TasteChoices.sameService(id) }, "$label: $ids is not one service group")
+            }
+        }
+    }
+
+    @Test
+    fun a_region_tag_gives_its_region_and_a_tag_without_one_gives_null() {
+        assertEquals("ES", SupportedLocales.regionOf("es-ES"))
+        assertEquals("BR", SupportedLocales.regionOf("pt_br"))
+        assertEquals("TW", SupportedLocales.regionOf("zh-Hant-TW"))
+        assertNull(SupportedLocales.regionOf("es"))
+        assertNull(SupportedLocales.regionOf("en-419"))
+        assertNull(SupportedLocales.regionOf(null))
+    }
+
+    @Test
+    fun a_two_letter_subtag_after_an_extension_or_private_use_marker_is_not_a_region() {
+        assertNull(SupportedLocales.regionOf("en-x-es"))
+        assertNull(SupportedLocales.regionOf("x-es"))
+        assertNull(SupportedLocales.regionOf("en-u-rg-eszzzz"))
+        assertEquals("US", SupportedLocales.regionOf("en-US-x-es"))
+    }
+}

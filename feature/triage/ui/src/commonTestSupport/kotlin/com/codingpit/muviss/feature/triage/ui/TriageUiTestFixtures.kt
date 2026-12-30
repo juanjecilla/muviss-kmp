@@ -141,6 +141,10 @@ internal class FakeFeatureFlags(
     override suspend fun setCompletionPromptEnabled(enabled: Boolean) = Unit
     override val countSpecialsTowardProgress: Flow<Boolean> = MutableStateFlow(false)
     override suspend fun setCountSpecialsTowardProgress(enabled: Boolean) = Unit
+    override val showSpecialsLeft: Flow<Boolean> = MutableStateFlow(true)
+    override val specialsLeftInAssistant: Flow<Boolean> = MutableStateFlow(false)
+    override suspend fun setShowSpecialsLeft(enabled: Boolean) = Unit
+    override suspend fun setSpecialsLeftInAssistant(enabled: Boolean) = Unit
 
     override suspend fun setSyncAutomatically(enabled: Boolean) {
         autoSync.value = enabled
@@ -190,6 +194,11 @@ internal class FakeTriageSnoozeRepository : TriageSnoozeRepository {
 
     override suspend fun snooze(snooze: TriageSnooze) {
         snoozes.value = snoozes.value + (snooze.mediaId to snooze)
+    }
+
+    override suspend fun refreshCard(snooze: TriageSnooze) {
+        val standing = snoozes.value[snooze.mediaId] ?: return
+        snoozes.value = snoozes.value + (snooze.mediaId to standing.withCard(snooze.toSummary()))
     }
 
     override suspend fun unsnooze(mediaId: MediaId) {
@@ -397,6 +406,8 @@ internal class FakeDeckSource(
     }
 
     override suspend fun genres(type: MediaType): Result<List<Genre>> = Result.success(genres)
+
+    override suspend fun summary(id: MediaId): Result<MediaSummary> = Result.failure(MetadataError.Offline())
 }
 
 /** Muting as Settings would report it, with the session chip kept in the fake the way the real api keeps it. */

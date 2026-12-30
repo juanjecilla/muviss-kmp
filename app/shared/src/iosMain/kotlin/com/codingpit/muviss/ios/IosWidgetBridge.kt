@@ -2,11 +2,13 @@ package com.codingpit.muviss.ios
 
 import com.codingpit.muviss.MuvissCrashReporting
 import com.codingpit.muviss.MuvissDeepLinks
+import com.codingpit.muviss.core.common.flags.FeatureFlags
 import com.codingpit.muviss.core.common.notifications.NotificationPermissionRequester
 import com.codingpit.muviss.core.database.DatabaseDriverFactory
 import com.codingpit.muviss.di.appModules
 import com.codingpit.muviss.feature.progress.api.ProgressApi
 import com.codingpit.muviss.feature.progress.api.WatchNextItem
+import com.codingpit.muviss.feature.progress.api.withSpecialsLeft
 import com.codingpit.muviss.models.EpisodeId
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -38,6 +40,8 @@ data class IosWidgetRow(
     val airedCount: Int,
     /** False while the title's catalog has not arrived: the widget then says "open the app" rather than "nothing". */
     val catalogLoaded: Boolean,
+    /** Only aired specials are left (#842): no episode to tick, and the row opens the title. */
+    val specialsLeft: Boolean,
 )
 
 /**
@@ -60,6 +64,7 @@ data class IosWidgetRow(
 object IosWidgetBridge : KoinComponent {
 
     private val progressApi: ProgressApi by inject()
+    private val featureFlags: FeatureFlags by inject()
 
     /**
      * The link the widget's empty state opens (`muviss://next-pick`, EPIC 51). Owned here, next to the
@@ -124,7 +129,7 @@ object IosWidgetBridge : KoinComponent {
         ensureStarted()
         return runBlocking {
             val items = progressApi.observeWatchNext().first()
-            watchNextRowsFor(items, justTicked(), undoMarker.justTickedTitle(), limit)
+            watchNextRowsFor(items, justTicked(), undoMarker.justTickedTitle(), limit, featureFlags.showSpecialsLeft.first())
         }
     }
 
@@ -132,8 +137,17 @@ object IosWidgetBridge : KoinComponent {
      * [watchNextRows] over the given items and marker values. Split out so the rows can be tested without
      * starting the graph: `ensureStarted` boots the whole app module set over the real database.
      */
-    internal fun watchNextRowsFor(items: List<WatchNextItem>, ticked: String?, title: String?, limit: Int): List<IosWidgetRow> {
-        val rows = items.map { item ->
+    internal fun watchNextRowsFor(
+        rawItems: List<WatchNextItem>,
+        ticked: String?,
+        title: String?,
+        limit: Int,
+        showSpecialsLeft: Boolean = true,
+    ): List<IosWidgetRow> {
+        val items = rawItems.withSpecialsLeft(showSpecialsLeft)
+        // The shared list, before the Off filter: a title the setting hides is still there, so Undo must not bring it back.
+        val retained = retainedTickRow(rawItems, ticked, title)
+        val rows = promoteMarked(items, ticked, limit - (if (retained != null) 1 else 0)).map { item ->
             IosWidgetRow(
                 mediaId = item.mediaId.toString(),
                 title = item.title,
@@ -143,9 +157,21 @@ object IosWidgetBridge : KoinComponent {
                 seenCount = item.seenCount,
                 airedCount = item.airedCount,
                 catalogLoaded = item.catalogLoaded,
+                specialsLeft = item.hasOnlySpecialsLeft,
             )
         }
-        return (listOfNotNull(retainedTickRow(items, ticked, title)) + rows).take(limit)
+        return (listOfNotNull(retained) + rows).take(limit)
+    }
+
+    /**
+     * The first [limit] items with the just-ticked title moved to the front when it would fall past the limit. Its
+     * row still carries Undo while the marker holds it, so the widget's truncation must not drop it.
+     */
+    private fun promoteMarked(items: List<WatchNextItem>, ticked: String?, limit: Int): List<WatchNextItem> {
+        val episode = ticked?.let { runCatching { EpisodeId.parse(it) }.getOrNull() } ?: return items.take(limit)
+        val index = items.indexOfFirst { it.mediaId == episode.show }
+        if (index < 0 || index < limit) return items.take(limit)
+        return (listOf(items[index]) + items.filterIndexed { i, _ -> i != index }).take(limit)
     }
 
     /**
@@ -164,6 +190,7 @@ object IosWidgetBridge : KoinComponent {
             seenCount = 0,
             airedCount = 0,
             catalogLoaded = true,
+            specialsLeft = false,
         )
     }
 

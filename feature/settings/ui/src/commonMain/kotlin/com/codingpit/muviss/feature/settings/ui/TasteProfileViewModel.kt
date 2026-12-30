@@ -4,21 +4,27 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.codingpit.muviss.core.common.crash.launchInReporting
 import com.codingpit.muviss.core.common.crash.launchReporting
+import com.codingpit.muviss.feature.settings.api.TasteChoices
 import com.codingpit.muviss.feature.settings.api.TasteItem
 import com.codingpit.muviss.feature.settings.api.TasteKind
 import com.codingpit.muviss.feature.settings.api.TasteProfileApi
 import com.codingpit.muviss.feature.settings.domain.LoadGenresUseCase
+import com.codingpit.muviss.feature.settings.domain.LoadServiceCatalogUseCase
 import com.codingpit.muviss.feature.settings.domain.ObserveSettingsUseCase
+import com.codingpit.muviss.feature.settings.domain.SupportedLocales
 import com.codingpit.muviss.feature.settings.domain.TasteCatalog
 import com.codingpit.muviss.feature.settings.domain.TasteRules
 import com.codingpit.muviss.models.Genre
 import com.codingpit.muviss.models.GenreKey
 import com.codingpit.muviss.models.MediaType
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.update
 
@@ -32,20 +38,23 @@ data class TasteProfileUiState(
     /** TMDB's genre lists could not be fetched (offline). The fixed options still work; genres appear once a connection does. */
     val genresFailed: Boolean = false,
     val formats: List<TasteOption> = emptyList(),
+    /** The region's services from TMDB (#585), or the fixed list when TMDB could not supply one. */
     val services: List<TasteOption> = emptyList(),
     val languages: List<TasteOption> = emptyList(),
     val companies: List<TasteOption> = emptyList(),
 )
 
 /**
- * Drives the Taste Profile editor (EPIC 51, #402). The options are fixed except genres, which
- * TMDB supplies; what is liked and what is muted are both read live, so a genre muted in another
- * part of Settings shows as disabled here without a reload.
+ * Drives the Taste Profile editor (EPIC 51, #402). Genres and services come from TMDB (services per
+ * region, #585) and fall back to fixed lists offline; what is liked and what is muted are both read
+ * live, so a genre muted in another part of Settings shows as disabled here without a reload.
  */
+@OptIn(ExperimentalCoroutinesApi::class)
 class TasteProfileViewModel(
     private val api: TasteProfileApi,
     private val observeSettings: ObserveSettingsUseCase,
     private val loadGenres: LoadGenresUseCase,
+    private val loadServices: LoadServiceCatalogUseCase,
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(TasteProfileUiState())
@@ -58,6 +67,16 @@ class TasteProfileViewModel(
     private var tvCatalog: List<Genre> = emptyList()
     private var genresFailed = false
     private var loaded = false
+
+    /**
+     * The region's services, or null when TMDB could not supply them (then the fixed list is offered). Only
+     * meaningful while [servicesLoading] is false: while a region's list is in flight nothing is offered from it.
+     */
+    private var serviceCatalog: List<TasteItem>? = null
+    private var servicesLoading = true
+
+    /** The region the editor is for; picks the fixed list offered when TMDB could not supply one (#1285). */
+    private var region: String = SupportedLocales.DEFAULT_REGION
 
     init {
         api.observe()
@@ -75,18 +94,45 @@ class TasteProfileViewModel(
                 publish()
             }
             .launchInReporting(viewModelScope)
+        observeSettings()
+            .map { it.region }
+            .distinctUntilChanged()
+            .onEach { next ->
+                region = next
+                servicesLoading = true
+                serviceCatalog = null
+                publish()
+            }
+            // mapLatest cancels the load for a region the person has already left, so its answer never publishes.
+            .mapLatest { region -> serviceListFor(region) }
+            .onEach { catalog ->
+                serviceCatalog = catalog
+                servicesLoading = false
+                publish()
+            }
+            .launchInReporting(viewModelScope)
         viewModelScope.launchReporting { loadCatalog() }
     }
 
     /** Liking or unliking one chip. A muted genre is disabled in the UI, so the refusal is only ever a race, and it is ignored. */
     fun onToggle(option: TasteOption) {
-        viewModelScope.launchReporting { api.setLiked(option.item, liked = !option.liked) }
+        viewModelScope.launchReporting {
+            if (option.liked && option.item.kind == TasteKind.SERVICE) {
+                // A service chip reads as liked through any saved id for the same service (#1297), so unliking it clears them all.
+                likedItems.filter { sameService(it, option.item) }.forEach { api.setLiked(it, liked = false) }
+            } else {
+                api.setLiked(option.item, liked = !option.liked)
+            }
+        }
     }
 
     /** Asks TMDB for the genres again, after a failed load: the offline line promises they appear once online. */
     fun retryGenres() {
         viewModelScope.launchReporting { loadCatalog() }
     }
+
+    /** The services TMDB lists for [region], or null when it could not: the fixed list is offered then. */
+    private suspend fun serviceListFor(region: String): List<TasteItem>? = loadServices(region).getOrNull()
 
     private suspend fun loadCatalog() {
         val movies = loadGenres(MediaType.MOVIE)
@@ -106,7 +152,7 @@ class TasteProfileViewModel(
                 tvGenres = genreOptions(MediaType.TV, tvCatalog),
                 genresFailed = genresFailed,
                 formats = fixedOptions(TasteCatalog.formats),
-                services = fixedOptions(TasteCatalog.services),
+                services = serviceOptions(),
                 languages = fixedOptions(TasteCatalog.languages),
                 companies = fixedOptions(TasteCatalog.companies),
             )
@@ -126,8 +172,33 @@ class TasteProfileViewModel(
 
     private fun fixedOptions(items: List<TasteItem>): List<TasteOption> = items.map { option(it) }
 
+    /**
+     * The region's services, plus any liked service it did not list. A service the person saved
+     * (for example one TMDB lists for another region, or one from the fixed list) must still show,
+     * so it can be unliked; dropping it would silently lose a choice.
+     */
+    private fun serviceOptions(): List<TasteOption> {
+        // Nothing is offered from a region's list until it has arrived: the fixed list or the previous region's
+        // would otherwise be selectable for a region TMDB may not sell through.
+        val offered = when {
+            servicesLoading -> emptyList()
+            else -> serviceCatalog ?: TasteCatalog.servicesFor(region)
+        }
+        // A liked service is "offered" when the region lists the same service under another id (#1297).
+        val savedOnly = likedItems.filter { it.kind == TasteKind.SERVICE && offered.none { o -> sameService(o, it) } }
+        return (offered + savedOnly).map { option(it) }
+    }
+
     private fun option(item: TasteItem): TasteOption {
         val isMuted = item.kind == TasteKind.GENRE && TasteRules.genreKeyOf(item)?.let { it in muted } == true
-        return TasteOption(item = item, liked = item.id in liked, muted = isMuted)
+        return TasteOption(item = item, liked = item.id in liked || likedItems.any { sameService(it, item) }, muted = isMuted)
+    }
+
+    /** Whether [a] and [b] are one service: the same id, or ids TMDB gives the same service in different regions (#1297). */
+    private fun sameService(a: TasteItem, b: TasteItem): Boolean {
+        if (a.kind != TasteKind.SERVICE || b.kind != TasteKind.SERVICE) return false
+        val x = a.value.toIntOrNull() ?: return a.value == b.value
+        val y = b.value.toIntOrNull() ?: return false
+        return y in TasteChoices.sameService(x)
     }
 }

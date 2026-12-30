@@ -48,6 +48,11 @@ internal class FakeSettingsApi : SettingsApi {
     val deviceBackup = MutableStateFlow(false)
     var osAnswer = true
 
+    /** The region the Taste page offers services for; a fake device in [serviceRegion]. */
+    var serviceRegion = "US"
+
+    override fun deviceServiceRegion(): String = serviceRegion
+
     override fun observeThemeMode(): Flow<ThemeMode> = flowOf(ThemeMode.SYSTEM)
 
     override fun observeNotificationsEnabled(): Flow<Boolean> = notifications

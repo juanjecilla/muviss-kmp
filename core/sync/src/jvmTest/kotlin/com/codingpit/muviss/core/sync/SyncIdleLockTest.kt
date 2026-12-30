@@ -29,6 +29,14 @@ class SyncIdleLockTest {
             release.await()
             return inner.pull(after, onPage).also { onPulled() }
         }
+
+        // `by` forwards the bound variant to the inner backend's own pull, bypassing the one above.
+        override suspend fun pullAs(
+            accountId: String,
+            after: Map<SyncTable, SyncCursor>,
+            tables: Set<SyncTable>,
+            onPage: suspend (SyncPage) -> Unit,
+        ): Result<Unit> = pull(after) { page -> if (page.table in tables) onPage(page) }
     }
 
     @Test
