@@ -9,6 +9,8 @@ import com.codingpit.muviss.feature.search.domain.NoDiscoverCache
 import com.codingpit.muviss.feature.search.domain.RecommendationsUseCase
 import com.codingpit.muviss.feature.search.domain.SearchMediaUseCase
 import com.codingpit.muviss.feature.search.domain.SearchRepository
+import com.codingpit.muviss.feature.settings.api.GenreMuting
+import com.codingpit.muviss.feature.settings.api.SettingsApi
 import com.codingpit.muviss.feature.settings.api.TasteItem
 import com.codingpit.muviss.feature.settings.api.TasteKind
 import com.codingpit.muviss.models.Genre
@@ -19,7 +21,11 @@ import com.codingpit.muviss.models.MediaType
 import com.codingpit.muviss.models.MutedGenres
 import com.codingpit.muviss.models.PagedResult
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
@@ -130,5 +136,49 @@ class SearchServicesTest {
 
         assertEquals(SearchMode.DISCOVER, vm.state.value.mode)
         assertTrue(vm.state.value.genreResults.isEmpty())
+    }
+
+    /**
+     * The Taste Profile can answer before the first muting does. The shelf waits for the muting, so its first request
+     * already leaves out the muted genre, and nothing is asked unmuted.
+     */
+    @Test
+    fun the_shelf_waits_for_the_first_muting_and_never_loads_unmuted() = runTest {
+        val repo = ServicesRepo(FakeRepo(), { type, _, _ -> listOf(if (type == MediaType.MOVIE) movie else show) })
+        val muting = LateMuting(MutedGenres(setOf(GenreKey(MediaType.MOVIE, action.id))))
+        val vm = SearchViewModel(
+            SearchMediaUseCase(repo),
+            DiscoverMediaUseCase(repo),
+            RecommendationsUseCase(repo),
+            FakeSearchCollectionApi(emptyList<CollectionSummary>()),
+            FakeTriageApi(),
+            muting,
+            DiscoverFeed(repo, NoDiscoverCache, FakeClock(epochMs = 0L)),
+            ConnectivityMonitor.AlwaysOnline,
+            flowOf(false),
+            flowOf(listOf(netflix)),
+        )
+        advanceUntilIdle()
+
+        assertTrue(repo.requests.isEmpty(), "no shelf request before the first muting")
+        assertTrue(vm.state.value.serviceShelf.isEmpty())
+
+        muting.release()
+        advanceUntilIdle()
+
+        assertEquals(listOf(movie, show), vm.state.value.serviceShelf)
+        assertTrue(repo.requests.isNotEmpty())
+        assertTrue(repo.requests.all { it.third == if (it.first == MediaType.MOVIE) setOf(action.id) else emptySet() })
+    }
+
+    /** A settings api whose muting arrives only when the test releases it. */
+    private class LateMuting(private val configured: MutedGenres) : SettingsApi by FakeMutingApi(configured) {
+        private val gate = MutableStateFlow(false)
+
+        fun release() {
+            gate.value = true
+        }
+
+        override fun observeMuting(): Flow<GenreMuting> = gate.filter { it }.map { GenreMuting(configured, false, false) }
     }
 }
