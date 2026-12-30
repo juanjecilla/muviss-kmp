@@ -464,10 +464,16 @@ Notes:
   `deleted`: it is never removed, only written again. A decision is keyed by
   `(media_type, genre_id)`, and a tombstone (`deleted`) is an unmute, which has to
   travel as a row, because a plain delete leaves no timestamp for the other device to
-  lose to. Both are ordinary last-write-wins rows, sent by the ordinary upsert.
+  lose to. Decisions are ordinary last-write-wins rows, sent by the ordinary upsert.
   Migration `20261229000000_muted_genres_sync.sql`, gate and privileges included
   (#799); pgTAP in
-  `supabase/tests/database/muted_genres_rls.test.sql`. The effective set is computed on
+  `supabase/tests/database/muted_genres_rls.test.sql`. The marker keeps the **earliest**
+  choice, not the latest (#813): `discard_later_choice()` (migration
+  `20261230000000_muted_genre_choice_earliest.sql`, pgTAP in
+  `supabase/tests/database/muted_genre_choice_earliest.test.sql`) discards a push whose
+  `(updated_at_epoch_ms, defaults_at_choice)` is later, and the device applies the same
+  order in `MutedGenreChoiceOrder`. A stamp of `0` (a legacy conversion) yields to any
+  dated choice. The effective set is computed on
   the device, never on the server: `muted(g) = decision(g)?.let { !deleted } ?: (g in
   marker.defaults)`.
 
@@ -497,11 +503,12 @@ it does not move the cursor: the main pull does that at the end, as for every
 table. What happens next depends on the stamps, not on the cursor:
 
 **The Muted Genres marker is read first too (#644), but it is not merged.** It is
-a last-write-wins snapshot sent by the ordinary upsert, never the Display
+an earliest-choice snapshot (#813) sent by the ordinary upsert, never the Display
 Preferences compare-and-set. A dirty marker is read from the account before the
 push (from its cursor, or from the beginning when it is stamped `0`, a converted
-legacy list) and that page is applied like any pulled row: the account's marker
-wins when it is newer, and the push then sends the local one only if it is still
+legacy list) and that page is applied under the earliest-choice order
+(`MutedGenreChoiceOrder`): the account's marker wins only when it is the earlier
+choice, and a clean local marker that is strictly earlier is marked dirty so the next cycle sends it back. The push then sends the local one only if it is still
 dirty and still the version that read saw: a marker written after the read
 waits, dirty, for the next cycle (#814). Decisions are not read first: each one is its own row. Before any of
 that, at the start of every cycle, the device converts its own legacy
@@ -620,7 +627,8 @@ the request was on the wire is sent next time.
 looped until an **empty** page: Supabase's `max_rows` cuts a response silently,
 so a short page does not mean finished. Each page is applied in one
 transaction. A pulled row replaces a local one when the local row is clean or
-the pulled one is strictly newer than unsent edits; a winning `collectionEntry`
+the pulled one is strictly newer than unsent edits (the Muted Genres marker is the
+exception: the earliest choice wins, dirty or not, #813); a winning `collectionEntry`
 takes user fields only (favorite, rating, note, tombstone, add date) and keeps
 this device's snapshot fields.
 

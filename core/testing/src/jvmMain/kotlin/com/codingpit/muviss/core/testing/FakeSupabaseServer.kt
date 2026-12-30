@@ -278,6 +278,16 @@ class FakeSupabaseServer(
         check(result == null) { "seed rejected: $result" }
     }
 
+    /**
+     * Replaces a single-row table's stored row as the pre-#813 last-write-wins trigger did: the new row wins whatever
+     * its stamp, where [seed] would keep the earlier choice. For a table with no key columns, such as
+     * `muted_genre_choice`, the account's row is the only one.
+     */
+    fun replaceAsLegacyWrite(table: String, userId: String, row: JsonObject) {
+        synchronized(lock) { store(table).remove("$userId|") }
+        seed(table, userId, row)
+    }
+
     /** The highest `server_seq` handed out so far. */
     fun lastSeq(): Long = synchronized(lock) { nextSeq - 1 }
 
@@ -526,7 +536,8 @@ class FakeSupabaseServer(
     /**
      * BEFORE UPDATE triggers, for an upsert's conflict and a PATCH alike: `collection_entry_genre_ids_keep` first (by
      * name), so an empty `genre_ids` never replaces a stored one; then clamp, then discard a strictly older write,
-     * keeping the old row and its seq.
+     * keeping the old row and its seq. The Muted Genres marker keeps the earliest choice instead, as
+     * `discard_later_choice()` does (#813).
      */
     private fun updateTrigger(
         schema: TableSchema,
@@ -537,7 +548,11 @@ class FakeSupabaseServer(
         val storedIds = existing[GENRE_IDS]
         if (schema.name == COLLECTION_ENTRY && candidate[GENRE_IDS] == JsonPrimitive("") && storedIds != null) candidate[GENRE_IDS] = storedIds
         clamp(candidate)
-        return if (schema.name == EPISODE_PLAY) episodePlayUpdate(existing, candidate, seq) else discardStaleWrite(existing, candidate, seq)
+        return when (schema.name) {
+            EPISODE_PLAY -> episodePlayUpdate(existing, candidate, seq)
+            MUTED_GENRE_CHOICE -> if (laterChoice(candidate, existing)) existing to seq else keepChoice(candidate, seq)
+            else -> discardStaleWrite(existing, candidate, seq)
+        }
     }
 
     /**
@@ -654,6 +669,27 @@ class FakeSupabaseServer(
 
     private fun Map<String, JsonElement>.flag(name: String): Boolean = (get(name) as? JsonPrimitive)?.booleanOrNull == true
 
+    private fun keepChoice(candidate: MutableMap<String, JsonElement>, seq: Long): Pair<MutableMap<String, JsonElement>, Long> {
+        candidate[SERVER_SEQ] = JsonPrimitive(seq)
+        return candidate to seq + 1
+    }
+
+    /** `discard_later_choice()` (#813): true when [candidate] is the later marker, so the stored one stays. */
+    private fun laterChoice(candidate: Map<String, JsonElement>, existing: Map<String, JsonElement>): Boolean {
+        val stamp = candidate.updatedAt()
+        val storedStamp = existing.updatedAt()
+        // Zero-ness first: a legacy conversion (stamp 0, undated) is later than every dated stamp (ADR 0036, #813).
+        if ((stamp == 0L) != (storedStamp == 0L)) return stamp == 0L
+        if (stamp != storedStamp) return stamp > storedStamp
+        val defaults = (candidate.getValue(DEFAULTS_AT_CHOICE) as JsonPrimitive).content.encodeToByteArray()
+        val stored = (existing.getValue(DEFAULTS_AT_CHOICE) as JsonPrimitive).content.encodeToByteArray()
+        for (i in 0 until minOf(defaults.size, stored.size)) {
+            val diff = (defaults[i].toInt() and 0xFF) - (stored[i].toInt() and 0xFF)
+            if (diff != 0) return diff > 0
+        }
+        return defaults.size > stored.size
+    }
+
     private fun clamp(row: MutableMap<String, JsonElement>) {
         // episode_play (#1709 r8): a removal by the person that names no removal time takes its stamp as that time
         // before the clamp can lower the stamp; a merge tombstone keeps none.
@@ -768,6 +804,8 @@ class FakeSupabaseServer(
         private const val ENTITLEMENT = "entitlement"
         private val POSTGREST_TIMESTAMP: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSSxxx")
         private const val UPDATED_AT = "updated_at_epoch_ms"
+        private const val DEFAULTS_AT_CHOICE = "defaults_at_choice"
+        private const val MUTED_GENRE_CHOICE = "muted_genre_choice"
         private const val SERVER_SEQ = "server_seq"
         private const val REWATCH = "rewatch"
         private const val MERGED = "merged"

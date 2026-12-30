@@ -26,16 +26,23 @@ class MutedGenresSyncTest {
 
     /** A device's first explicit choice, as the store writes it: the marker, then the one decision. */
     private suspend fun TestDevice.choose(mediaType: String, genreId: Long, name: String, muted: Boolean, at: Long) {
-        if (database.mutedGenreChoiceQueries.select().executeAsOneOrNull() == null) {
-            database.mutedGenreChoiceQueries.upsert(defaultsAtChoice = DEFAULTS, updatedAtEpochMs = at, isDirty = true)
-        }
+        chooseUnder(DEFAULTS, at)
         database.mutedGenreQueries.upsert(mediaType = mediaType, genreId = genreId, name = name, deleted = !muted, isDirty = true, updatedAtEpochMs = at)
     }
 
-    /** A legacy conversion's marker, stamped 0 and dirty (ADR 0036). */
-    private suspend fun TestDevice.convertedMarker() {
-        database.mutedGenreChoiceQueries.upsert(defaultsAtChoice = DEFAULTS, updatedAtEpochMs = 0L, isDirty = true)
+    /** The marker alone, written at the first choice under [defaults] (a device whose code defaults differ). */
+    private suspend fun TestDevice.chooseUnder(defaults: String, at: Long) {
+        if (database.mutedGenreChoiceQueries.select().executeAsOneOrNull() == null) {
+            database.mutedGenreChoiceQueries.upsert(defaultsAtChoice = defaults, updatedAtEpochMs = at, isDirty = true)
+        }
     }
+
+    /** A legacy conversion's marker, stamped 0 and dirty (ADR 0036). */
+    private suspend fun TestDevice.convertedMarker(defaults: String = DEFAULTS) {
+        database.mutedGenreChoiceQueries.upsert(defaultsAtChoice = defaults, updatedAtEpochMs = 0L, isDirty = true)
+    }
+
+    private fun TestDevice.marker() = database.mutedGenreChoiceQueries.select().executeAsOneOrNull()
 
     private fun TestDevice.decision(genreId: Long, mediaType: String = "tv") = database.mutedGenreQueries.selectOne(mediaType, genreId).executeAsOneOrNull()
 
@@ -197,13 +204,14 @@ class MutedGenresSyncTest {
         assertTrue(chose, "the choice landed mid-push")
         assertTrue(server.requestsTo("muted_genre_choice").none { it.isUpsert }, "a marker the pre-push read never saw is not sent")
         assertEquals(1_000L, accountMarker()?.getValue("updated_at_epoch_ms")?.jsonPrimitive?.content?.toLong())
-        assertTrue(b.database.mutedGenreChoiceQueries.select().executeAsOne().isDirty, "it stays dirty for the next cycle")
+        // The same cycle's pull then brings A's marker, the earlier choice, and it replaces B's unsent one (#813).
+        assertEquals(1_000L, b.marker()?.updatedAtEpochMs, "B adopted the earlier choice")
+        assertFalse(b.marker()!!.isDirty)
 
-        // The next cycle reads the account's marker first, then sends B's, last-write-wins as any row.
         b.sync()
 
-        assertEquals(2_000L, accountMarker()?.getValue("updated_at_epoch_ms")?.jsonPrimitive?.content?.toLong())
-        assertFalse(b.database.mutedGenreChoiceQueries.select().executeAsOne().isDirty)
+        assertEquals(1_000L, accountMarker()?.getValue("updated_at_epoch_ms")?.jsonPrimitive?.content?.toLong())
+        assertTrue(server.requestsTo("muted_genre_choice").none { it.isUpsert }, "nothing of B's later marker is ever sent")
     }
 
     @Test
@@ -226,6 +234,170 @@ class MutedGenresSyncTest {
         b.sync()
 
         assertEquals(false, b.database.mutedGenreQueries.selectOne("movie", HORROR).executeAsOneOrNull()?.deleted)
+    }
+
+    @Test
+    fun `the_device_that_chose_first_keeps_its_snapshot_when_a_later_device_pushes_after_it`() = runTest {
+        // #813 / ADR 0036: A chose at 1_000 under the defaults it had. B chose at 2_000 under newer defaults. The
+        // earliest choice is the account's marker, so B adopts A's snapshot and nothing of B's replaces it.
+        val a = device()
+        a.chooseUnder(DEFAULTS, at = 1_000L)
+        a.choose(mediaType = "tv", genreId = TALK, name = "Talk", muted = false, at = 1_000L)
+        a.sync()
+
+        val b = device()
+        b.chooseUnder(DEFAULTS_NEWER, at = 2_000L)
+        b.choose(mediaType = "movie", genreId = HORROR, name = "Horror", muted = true, at = 2_000L)
+        b.sync()
+        a.sync()
+
+        assertEquals(DEFAULTS, accountMarker()?.text("defaults_at_choice"))
+        assertEquals(1_000L, accountMarker()?.getValue("updated_at_epoch_ms")?.jsonPrimitive?.content?.toLong())
+        assertEquals(DEFAULTS, b.marker()?.defaultsAtChoice, "B adopted the earlier snapshot")
+        assertEquals(DEFAULTS, a.marker()?.defaultsAtChoice)
+    }
+
+    @Test
+    fun `the_device_that_chose_first_keeps_its_snapshot_when_it_syncs_after_a_later_device`() = runTest {
+        // The same two choices, pushed the other way round: the later marker reaches the server first, and the
+        // earlier one must still replace it there and on the later device.
+        val b = device()
+        b.chooseUnder(DEFAULTS_NEWER, at = 2_000L)
+        b.choose(mediaType = "movie", genreId = HORROR, name = "Horror", muted = true, at = 2_000L)
+        b.sync()
+
+        val a = device()
+        a.chooseUnder(DEFAULTS, at = 1_000L)
+        a.choose(mediaType = "tv", genreId = TALK, name = "Talk", muted = false, at = 1_000L)
+        a.sync()
+        b.sync()
+
+        assertEquals(DEFAULTS, accountMarker()?.text("defaults_at_choice"))
+        assertEquals(DEFAULTS, b.marker()?.defaultsAtChoice, "B's pull replaced its later marker")
+        assertEquals(1_000L, b.marker()?.updatedAtEpochMs)
+    }
+
+    @Test
+    fun `a_dirty_earlier_marker_is_kept_and_pushed_over_a_later_account_marker`() = runTest {
+        // The account holds a later marker. A's earlier one is unsent: the pre-push read does not replace it, and it
+        // reaches the server, which keeps the earlier choice (#813).
+        val b = device()
+        b.chooseUnder(DEFAULTS_NEWER, at = 2_000L)
+        b.choose(mediaType = "movie", genreId = HORROR, name = "Horror", muted = true, at = 2_000L)
+        b.sync()
+
+        val a = device()
+        a.chooseUnder(DEFAULTS, at = 1_000L)
+        a.sync()
+
+        assertEquals(DEFAULTS, accountMarker()?.text("defaults_at_choice"))
+        assertEquals(1_000L, accountMarker()?.getValue("updated_at_epoch_ms")?.jsonPrimitive?.content?.toLong())
+        assertEquals(DEFAULTS, a.marker()?.defaultsAtChoice)
+        assertFalse(a.marker()?.isDirty ?: true, "the push cleared A's marker")
+    }
+
+    @Test
+    fun `a_clean_earlier_marker_the_account_overwrote_is_sent_back_and_the_account_keeps_it`() = runTest {
+        // A chose at 1_000 and synced: the account and A agree, and A's marker is clean. A later snapshot then
+        // replaced it on the account under the previous last-write-wins trigger. A's pull must not leave it there
+        // clean: it marks the earlier marker dirty, the next cycle sends it, and the server keeps it (#813).
+        val a = device()
+        a.chooseUnder(DEFAULTS, at = 1_000L)
+        a.choose(mediaType = "tv", genreId = TALK, name = "Talk", muted = false, at = 1_000L)
+        a.sync()
+        assertFalse(a.marker()?.isDirty ?: true, "A's marker is clean once the account holds it")
+
+        server.replaceAsLegacyWrite(
+            "muted_genre_choice",
+            ACCOUNT,
+            JsonObject(
+                mapOf(
+                    "defaults_at_choice" to JsonPrimitive(DEFAULTS_NEWER),
+                    "updated_at_epoch_ms" to JsonPrimitive(2_000L),
+                ),
+            ),
+        )
+
+        a.sync()
+        assertEquals(DEFAULTS_NEWER, accountMarker()?.text("defaults_at_choice"), "the first cycle only pulls the later one")
+        assertEquals(DEFAULTS, a.marker()?.defaultsAtChoice, "A keeps its earlier snapshot")
+        assertTrue(a.marker()?.isDirty == true, "the earlier marker is queued to be sent")
+
+        a.sync()
+        assertEquals(DEFAULTS, accountMarker()?.text("defaults_at_choice"), "the account takes the earlier snapshot back")
+        assertEquals(1_000L, accountMarker()?.getValue("updated_at_epoch_ms")?.jsonPrimitive?.content?.toLong())
+        assertEquals(DEFAULTS, a.marker()?.defaultsAtChoice)
+        assertFalse(a.marker()?.isDirty ?: true, "the push cleared A's marker")
+
+        // An equal marker is not marked again: a further cycle sends nothing for it.
+        server.clearRecordedRequests()
+        a.sync()
+        assertTrue(server.requestsTo("muted_genre_choice").none { it.isUpsert }, "no push loop on an equal marker")
+    }
+
+    @Test
+    fun `an_acknowledgement_clears_only_the_snapshot_that_was_sent_even_under_the_same_stamp`() = runTest {
+        // A backup restore commits a different marker under the stamp the push carried. The acknowledgement names
+        // the snapshot it sent, so the restored one stays dirty and reaches the account (#813).
+        val a = device()
+        a.database.mutedGenreChoiceQueries.upsert(defaultsAtChoice = DEFAULTS_NEWER, updatedAtEpochMs = 1_000L, isDirty = true)
+
+        a.database.mutedGenreChoiceQueries.clearDirty(updatedAtEpochMs = 1_000L, defaultsAtChoice = DEFAULTS)
+        assertTrue(a.marker()?.isDirty == true, "a different snapshot under the sent stamp stays dirty")
+
+        a.database.mutedGenreChoiceQueries.clearDirty(updatedAtEpochMs = 1_000L, defaultsAtChoice = DEFAULTS_NEWER)
+        assertFalse(a.marker()?.isDirty == true, "the sent snapshot is cleared")
+    }
+
+    @Test
+    fun `a_dated_choice_wins_over_a_legacy_marker_stamped_zero_in_either_order`() = runTest {
+        // Rule A (#813): a legacy conversion is undated and yields to any dated choice, as under last-write-wins.
+        val a = device()
+        a.convertedMarker(defaults = DEFAULTS_NEWER)
+        a.sync()
+        val b = device()
+        b.chooseUnder(DEFAULTS, at = 2_000L)
+        b.sync()
+        a.sync()
+
+        assertEquals(2_000L, accountMarker()?.getValue("updated_at_epoch_ms")?.jsonPrimitive?.content?.toLong())
+        assertEquals(DEFAULTS, a.marker()?.defaultsAtChoice, "A's converted marker gave way to B's dated choice")
+        assertEquals(DEFAULTS, b.marker()?.defaultsAtChoice)
+    }
+
+    @Test
+    fun `a_dated_choice_with_a_lexically_greater_snapshot_beats_a_legacy_marker_even_at_the_largest_stamp`() = runTest {
+        // #813 review: stamp 0 must not share an order key with a dated stamp. A dated choice at Long.MAX_VALUE with
+        // the lexically greater snapshot still beats the legacy marker, in either order; the server clamps the stamp.
+        val a = device()
+        a.convertedMarker(defaults = DEFAULTS)
+        a.sync()
+        val b = device()
+        b.chooseUnder(DEFAULTS_NEWER, at = Long.MAX_VALUE)
+        b.sync()
+        a.sync()
+
+        assertEquals(DEFAULTS_NEWER, accountMarker()?.text("defaults_at_choice"), "the dated choice beat the legacy marker")
+        assertEquals(DEFAULTS_NEWER, a.marker()?.defaultsAtChoice)
+        assertEquals(DEFAULTS_NEWER, b.marker()?.defaultsAtChoice)
+    }
+
+    @Test
+    fun `two_legacy_markers_stamped_zero_resolve_to_the_same_snapshot_on_every_device`() = runTest {
+        // Two devices converted different legacy lists, both stamped 0. The tie-break is the snapshot itself, so
+        // the account and both devices agree on one of them whichever pushes first.
+        val a = device()
+        a.convertedMarker(defaults = DEFAULTS)
+        a.sync()
+        val b = device()
+        b.convertedMarker(defaults = DEFAULTS_NEWER)
+        b.sync()
+        a.sync()
+
+        val agreed = accountMarker()?.text("defaults_at_choice")
+        assertEquals(minOf(DEFAULTS, DEFAULTS_NEWER), agreed)
+        assertEquals(agreed, a.marker()?.defaultsAtChoice)
+        assertEquals(agreed, b.marker()?.defaultsAtChoice)
     }
 
     @Test
@@ -292,6 +464,7 @@ class MutedGenresSyncTest {
     private companion object {
         const val ACCOUNT = "alice"
         const val DEFAULTS = "tv:10767:Talk;tv:10763:News;tv:10764:Reality"
+        const val DEFAULTS_NEWER = "tv:10767:Talk;tv:10763:News;tv:10764:Reality;movie:27:Horror"
         const val TALK = 10767L
         const val NEWS = 10763L
         const val REALITY = 10764L
