@@ -1,10 +1,14 @@
 package com.codingpit.muviss.feature.search.ui.accessibility
 
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.junit4.accessibility.enableAccessibilityChecks
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.tryPerformAccessibilityChecks
+import androidx.compose.ui.test.waitUntil
 import com.codingpit.muviss.core.common.connectivity.ConnectivityMonitor
 import com.codingpit.muviss.core.designsystem.theme.MuvissTheme
 import com.codingpit.muviss.core.testing.FakeClock
@@ -31,9 +35,12 @@ import com.codingpit.muviss.feature.search.ui.SearchScreen
 import com.codingpit.muviss.feature.search.ui.SearchViewModel
 import com.codingpit.muviss.models.Episode
 import com.codingpit.muviss.models.EpisodeId
+import com.codingpit.muviss.models.Genre
 import com.codingpit.muviss.models.MediaDetails
 import com.codingpit.muviss.models.MediaId
 import com.codingpit.muviss.models.MediaSummary
+import com.codingpit.muviss.models.MediaType
+import com.codingpit.muviss.models.PagedResult
 import com.codingpit.muviss.models.ProductionStatus
 import com.codingpit.muviss.models.Season
 import kotlinx.coroutines.runBlocking
@@ -55,6 +62,11 @@ class SearchDetailAccessibilityTest {
     @get:Rule
     val compose = createComposeRule()
 
+    private companion object {
+        /** A movie genre name from TMDB (not localized copy), so matching it by text is stable across locales. */
+        const val DISCOVER_GENRE_NAME = "Action"
+    }
+
     @Before
     fun setUp() {
         compose.enableAccessibilityChecks()
@@ -62,13 +74,19 @@ class SearchDetailAccessibilityTest {
 
     @Test
     fun searchScreenPassesAccessibilityChecks() {
-        val viewModel = searchViewModel()
+        val viewModel = searchViewModel(discoverFixture())
         compose.setContent {
             MuvissTheme(darkTheme = false) {
                 SearchScreen(viewModel = viewModel, onOpenDetail = {}, onOpenTriage = {})
             }
         }
         compose.waitForIdle()
+        // Discover loads asynchronously: wait for a genre chip so the check covers the genre rows
+        // and the popular carousels, not just the search field.
+        compose.waitUntil(timeoutMillis = 5_000) {
+            compose.onAllNodesWithText(DISCOVER_GENRE_NAME).fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithText(DISCOVER_GENRE_NAME).assertIsDisplayed()
         assertSomethingToCheck()
         compose.onRoot().tryPerformAccessibilityChecks()
     }
@@ -91,14 +109,24 @@ class SearchDetailAccessibilityTest {
         assertTrue(compose.onAllNodes(hasClickAction()).fetchSemanticsNodes().isNotEmpty(), "the screen has no clickable node to check")
     }
 
-    private fun searchViewModel() = SearchViewModel(
-        SearchMediaUseCase(FakeRepo()),
-        DiscoverMediaUseCase(FakeRepo()),
-        RecommendationsUseCase(FakeRepo()),
+    /** Representative Discover content: a genre per type and one popular title per type. */
+    private fun discoverFixture() = FakeRepo(
+        movieGenresResult = Result.success(listOf(Genre("28", DISCOVER_GENRE_NAME))),
+        tvGenresResult = Result.success(listOf(Genre("18", "Drama"))),
+        discoverResult = { type, page, _ ->
+            val id = if (type == MediaType.TV) MediaId.tmdbTv("9001") else MediaId.tmdbMovie("9000")
+            Result.success(PagedResult(listOf(MediaSummary(id = id, title = "Popular ${type.name}", year = 2024)), page, page))
+        },
+    )
+
+    private fun searchViewModel(repo: FakeRepo = FakeRepo()) = SearchViewModel(
+        SearchMediaUseCase(repo),
+        DiscoverMediaUseCase(repo),
+        RecommendationsUseCase(repo),
         FakeSearchCollectionApi(),
         FakeTriageApi(),
         FakeMutingApi(),
-        DiscoverFeed(FakeRepo(), NoDiscoverCache, FakeClock(epochMs = 0L)),
+        DiscoverFeed(repo, NoDiscoverCache, FakeClock(epochMs = 0L)),
         ConnectivityMonitor.AlwaysOnline,
     )
 

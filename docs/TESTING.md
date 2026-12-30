@@ -101,7 +101,7 @@ runs of `ci.yml` and `pr-guards.yml` on 2026-10-21 and re-checked step by step o
 | `supabase` lane (pgTAP, Deno) | Neither (#1300) |
 | Build-logic tests, metadata klibs, web compile | Neither |
 | `web-tests` | Not blocking: switched off (`if: false`), see EPICS.md "Web is deferred" |
-| `a11y-emulator` (Accessibility Test Framework, #460) | Not blocking, and not a ruleset check. Red proof: removing the back button's `contentDescription` fails `detail_screen_passes_accessibility_checks` with `SpeakableTextPresentCheck` on that button's bounds. |
+| `a11y-emulator` (Accessibility Test Framework, #460) | Not blocking, and not a ruleset check. Red proof: removing the back button's `contentDescription` fails `detailScreenPassesAccessibilityChecks` with `SpeakableTextPresentCheck` on that button's bounds. |
 
 ## Shared test code
 
