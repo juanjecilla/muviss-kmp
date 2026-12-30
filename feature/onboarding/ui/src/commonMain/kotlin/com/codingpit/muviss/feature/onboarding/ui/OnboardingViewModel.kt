@@ -13,7 +13,9 @@ import com.codingpit.muviss.feature.onboarding.api.OnboardingApi
 import com.codingpit.muviss.feature.settings.api.NotificationsChange
 import com.codingpit.muviss.feature.settings.api.SaveTmdbKeyResult
 import com.codingpit.muviss.feature.settings.api.SettingsApi
+import com.codingpit.muviss.feature.settings.api.TasteChoices
 import com.codingpit.muviss.feature.settings.api.TasteItem
+import com.codingpit.muviss.feature.settings.api.TasteKind
 import com.codingpit.muviss.feature.settings.api.TasteProfileApi
 import com.codingpit.muviss.feature.settings.api.TmdbDataSource
 import com.codingpit.muviss.feature.settings.api.TmdbKeyApi
@@ -79,6 +81,11 @@ data class OnboardingUiState(
     val genrePosters: Map<MutedGenreChoice, List<String>> = emptyMap(),
     /** [TasteItem.id]s the person currently likes; the Taste page's chips read it. */
     val likedTaste: Set<String> = emptySet(),
+    /**
+     * Liked services that are not in the fixed list (#1285): a choice saved under an id another region uses, such as
+     * Paramount+ as `531`. The Taste page adds them after the fixed list, so the person can see and unlike them.
+     */
+    val savedServices: List<TasteItem> = emptyList(),
     /** [TasteItem.id]s whose write is still in flight; their chips are disabled until it lands, so a second tap cannot race it. */
     val tastePending: Set<String> = emptySet(),
 ) {
@@ -138,7 +145,13 @@ class OnboardingViewModel(
             }
             .launchInReporting(viewModelScope)
         tasteProfile.observe()
-            .onEach { items -> _state.update { it.copy(likedTaste = items.mapTo(linkedSetOf()) { item -> item.id }) } }
+            .onEach { items ->
+                val fixed = TasteChoices.services.mapTo(hashSetOf()) { it.id }
+                val saved = items.filter { it.kind == TasteKind.SERVICE && it.id !in fixed }
+                _state.update {
+                    it.copy(likedTaste = items.mapTo(linkedSetOf()) { item -> item.id }, savedServices = saved)
+                }
+            }
             .launchInReporting(viewModelScope)
         loadGenrePosters()
     }

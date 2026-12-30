@@ -1,6 +1,12 @@
 package com.codingpit.muviss.core.sync
 
+import com.codingpit.muviss.core.testing.FakeSupabaseServer
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
 import kotlin.test.Test
+import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
@@ -31,5 +37,51 @@ class MutedGenreChoiceOrderTest {
         assertTrue(MutedGenreChoiceOrder.isEarlier(Long.MAX_VALUE - 1, large, Long.MAX_VALUE, small))
         assertTrue(MutedGenreChoiceOrder.isEarlier(1_000L, small, 1_000L, large))
         assertFalse(MutedGenreChoiceOrder.isEarlier(1_000L, large, 1_000L, small))
+    }
+
+    /**
+     * #1489: the fake server keeps its own copy of the order, so the same pairs the pgTAP suite runs through
+     * `discard_later_choice()` (muted_genre_choice_earliest.test.sql) must settle to the same winner there, in both
+     * push orders. The pairs are inlined: `:core:testing` cannot depend on `:core:sync`, so the check lives here.
+     */
+    @Test
+    fun `the fake server settles on the client's winner of every pair in both push orders`() {
+        val pairs = listOf(
+            // A legacy conversion yields to a dated choice, whatever its snapshot.
+            Marker(2_000L, "tv:10767:Talk") to Marker(0L, "tv:10800:Legacy"),
+            // The earlier dated stamp wins.
+            Marker(1_000L, "tv:10767:Talk") to Marker(2_000L, "tv:10763:News"),
+            // Two legacy conversions break the tie on the snapshot's bytes.
+            Marker(0L, "tv:10763:News") to Marker(0L, "tv:10800:Legacy"),
+            // Equal dated stamps break the tie on the snapshot's bytes.
+            Marker(1_000L, "tv:10763:News") to Marker(1_000L, "tv:10767:Talk"),
+        )
+        for ((winner, loser) in pairs) {
+            assertTrue(MutedGenreChoiceOrder.isEarlier(winner.stamp, winner.defaults, loser.stamp, loser.defaults))
+            assertEquals(winner, settle(winner, loser), "${winner.defaults} stored first")
+            assertEquals(winner, settle(loser, winner), "${winner.defaults} pushed second")
+        }
+    }
+
+    private data class Marker(val stamp: Long, val defaults: String)
+
+    private fun settle(first: Marker, second: Marker): Marker {
+        val server = FakeSupabaseServer()
+        server.seed(TABLE, ACCOUNT, first.toRow())
+        server.seed(TABLE, ACCOUNT, second.toRow())
+        val stored = server.rows(TABLE, ACCOUNT).single()
+        return Marker(stored.text("updated_at_epoch_ms").toLong(), stored.text("defaults_at_choice"))
+    }
+
+    private fun Marker.toRow(): JsonObject = buildJsonObject {
+        put("defaults_at_choice", defaults)
+        put("updated_at_epoch_ms", stamp)
+    }
+
+    private fun JsonObject.text(column: String): String = getValue(column).jsonPrimitive.content
+
+    private companion object {
+        const val ACCOUNT = "alice"
+        const val TABLE = "muted_genre_choice"
     }
 }

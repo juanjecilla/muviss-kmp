@@ -37,15 +37,39 @@ object TasteChoices {
     /** Movies, series, or limited series. Labels are localized in the UI from these keys. */
     val formats: List<TasteItem> = listOf("MOVIE", "SERIES", "LIMITED_SERIES").map { TasteItem(TasteKind.FORMAT, it, it) }
 
-    val services: List<TasteItem> = listOf(
-        "8" to "Netflix",
-        "9" to "Amazon Prime Video",
-        "337" to "Disney+",
-        "1899" to "Max",
-        "350" to "Apple TV+",
-        "15" to "Hulu",
-        "531" to "Paramount+",
-    ).map { (id, name) -> TasteItem(TasteKind.SERVICE, id, name) }
+    /** The region the fixed service list falls back to, and the one [servicesFor] uses for an unknown region. */
+    const val FALLBACK_REGION: String = "US"
+
+    /**
+     * The offline service choices per region (#1285), keyed by ISO 3166-1 alpha-2 like `SupportedLocales.regions`.
+     * Each id is one TMDB lists for that region on `/watch/providers/{movie,tv}?watch_region=`, checked on
+     * 2026-12-05 for all eight supported regions. The ids differ by region: Amazon Prime Video is 9 in US, GB,
+     * DE and JP but 119 in ES, FR, IT and BR; Paramount+ is 531 in GB, FR, DE, IT and BR, 2303 (Paramount Plus
+     * Premium) in US, and is not listed in ES or JP. A service a region does not list is left out rather than
+     * offered under an id TMDB does not use there (Hulu is only in US and JP). Stored choices are never rewritten:
+     * a saved service keeps its id and label and still shows in the editor whatever the region.
+     */
+    private val servicesByRegion: Map<String, List<TasteItem>> = mapOf(
+        "US" to serviceItems("8" to "Netflix", "9" to "Amazon Prime Video", "337" to "Disney+", "1899" to "Max", "350" to "Apple TV+", "15" to "Hulu", "2303" to "Paramount+"),
+        "GB" to serviceItems("8" to "Netflix", "9" to "Amazon Prime Video", "337" to "Disney+", "1899" to "Max", "350" to "Apple TV+", "531" to "Paramount+"),
+        "DE" to serviceItems("8" to "Netflix", "9" to "Amazon Prime Video", "337" to "Disney+", "1899" to "Max", "350" to "Apple TV+", "531" to "Paramount+"),
+        "FR" to serviceItems("8" to "Netflix", "119" to "Amazon Prime Video", "337" to "Disney+", "1899" to "Max", "350" to "Apple TV+", "531" to "Paramount+"),
+        "IT" to serviceItems("8" to "Netflix", "119" to "Amazon Prime Video", "337" to "Disney+", "1899" to "Max", "350" to "Apple TV+", "531" to "Paramount+"),
+        "BR" to serviceItems("8" to "Netflix", "119" to "Amazon Prime Video", "337" to "Disney+", "1899" to "Max", "350" to "Apple TV+", "531" to "Paramount+"),
+        "ES" to serviceItems("8" to "Netflix", "119" to "Amazon Prime Video", "337" to "Disney+", "1899" to "Max", "350" to "Apple TV+"),
+        "JP" to serviceItems("8" to "Netflix", "9" to "Amazon Prime Video", "337" to "Disney+", "350" to "Apple TV+", "15" to "Hulu"),
+    )
+
+    /** The regions that have an explicit fallback list. A supported region missing here is a test failure. */
+    val serviceRegions: Set<String> get() = servicesByRegion.keys
+
+    /** The offline service choices for [region]; an unknown region gets [FALLBACK_REGION]'s list. */
+    fun servicesFor(region: String): List<TasteItem> = servicesByRegion[region] ?: servicesByRegion.getValue(FALLBACK_REGION)
+
+    /** The [FALLBACK_REGION] list, kept for callers that have no region (the first-run introduction). */
+    val services: List<TasteItem> get() = servicesFor(FALLBACK_REGION)
+
+    private fun serviceItems(vararg entries: Pair<String, String>): List<TasteItem> = entries.map { (id, name) -> TasteItem(TasteKind.SERVICE, id, name) }
 
     /**
      * The movie genres the first-run page offers offline (#807): twelve of TMDB's movie genre ids,
