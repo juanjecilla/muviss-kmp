@@ -13,6 +13,9 @@ import com.codingpit.muviss.core.testing.FakeClock
 import com.codingpit.muviss.core.testing.inMemoryDatabase
 import com.codingpit.muviss.feature.settings.domain.ImportFileError
 import com.codingpit.muviss.feature.settings.domain.ImportFileException
+import com.codingpit.muviss.feature.settings.domain.MutedGenreEntry
+import com.codingpit.muviss.models.GenreKey
+import com.codingpit.muviss.models.MediaType
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
@@ -42,6 +45,7 @@ class BackupRestoreTest {
         dispatchers,
         FakeClock(9_000L),
         AppVersion("1.2.3", 42L),
+        database,
     )
 
     private fun restorer(database: MuvissDatabase, widgets: WidgetRefresher = NoOpWidgetRefresher) = SqlDelightBackupRestorer(database, dispatchers, widgets)
@@ -117,7 +121,7 @@ class BackupRestoreTest {
         updateMutedGenresInSearch(true)
         // The person changed the group, so it carries a stamp (ADR 0036). Device-bound and one-time flags
         // below are not part of a backup.
-        markDisplayPreferencesChanged(nowEpochMs = 9_000L)
+        markDisplayPreferencesChanged(nowEpochMs = 9_000L).await()
         // Device-bound and one-time flags are not part of a backup.
         updateNotificationsEnabled(true)
         updateSyncAutomatically(true)
@@ -144,7 +148,8 @@ class BackupRestoreTest {
         assertEquals("TWO_WAY", row.triageControlScheme)
         assertEquals("ONE_MONTH", row.triageSnoozePeriod)
         assertEquals("FIRST", row.triageSnoozePlacement)
-        assertEquals("movie:27:Horror", row.mutedGenres)
+        // The list is decisions now (ADR 0036): the effective set is what a restore must bring back.
+        assertEquals(listOf(HORROR), MutedGenresStore(fresh).effective())
         assertEquals(true, row.mutedGenresInSearch)
     }
 
@@ -198,7 +203,7 @@ class BackupRestoreTest {
             ensureRow()
             updateTheme("LIGHT")
             updateTickAnimations(true)
-            markDisplayPreferencesChanged(nowEpochMs = 1_000L)
+            markDisplayPreferencesChanged(nowEpochMs = 1_000L).await()
         }
 
         restorer(local).restore(backup)
@@ -211,7 +216,7 @@ class BackupRestoreTest {
     }
 
     @Test
-    fun `a losing group stamp still restores the legacy muted list over its default`() = runTest {
+    fun `a losing group stamp still restores the muted genres, which sit outside the group`() = runTest {
         val source = newDatabase()
         changePreferences(source) // group stamped 9_000, legacy list "movie:27:Horror"
         val backup = exporter(source).exportData()
@@ -221,12 +226,12 @@ class BackupRestoreTest {
         newerLocal.appSettingsQueries.run {
             ensureRow()
             updateTheme("LIGHT")
-            markDisplayPreferencesChanged(nowEpochMs = 20_000L)
+            markDisplayPreferencesChanged(nowEpochMs = 20_000L).await()
         }
         restorer(newerLocal).restore(backup)
         val kept = newerLocal.appSettingsQueries.selectSettings().awaitAsOne()
         assertEquals("LIGHT", kept.theme, "the newer local group is kept")
-        assertEquals("movie:27:Horror", kept.mutedGenres, "the list sits outside the group, so the losing stamp does not skip it")
+        assertEquals(listOf(HORROR), MutedGenresStore(newerLocal).effective(), "the list sits outside the group, so the losing stamp does not skip it")
 
         // A tied stamp: the group still keeps local, and a list the person already changed is kept as well.
         val tiedLocal = newDatabase()
@@ -234,12 +239,14 @@ class BackupRestoreTest {
             ensureRow()
             updateTheme("LIGHT")
             updateMutedGenres("tv:99:Custom")
-            markDisplayPreferencesChanged(nowEpochMs = 9_000L)
+            markDisplayPreferencesChanged(nowEpochMs = 9_000L).await()
         }
         restorer(tiedLocal).restore(backup)
         val tied = tiedLocal.appSettingsQueries.selectSettings().awaitAsOne()
         assertEquals("LIGHT", tied.theme, "a tie keeps local")
-        assertEquals("tv:99:Custom", tied.mutedGenres, "a list chosen here is never replaced")
+        // The device's own list is kept, and the backup's decision for Horror merges in per row (ADR 0036).
+        val custom = MutedGenreEntry(GenreKey(MediaType.TV, "99"), "Custom")
+        assertEquals(setOf(custom, HORROR), MutedGenresStore(tiedLocal).effective().toSet(), "a list chosen here is never replaced, only added to")
     }
 
     @Test
@@ -253,7 +260,7 @@ class BackupRestoreTest {
             local.appSettingsQueries.run {
                 ensureRow()
                 updateTheme("LIGHT")
-                markDisplayPreferencesChanged(nowEpochMs = localStamp)
+                markDisplayPreferencesChanged(nowEpochMs = localStamp).await()
             }
 
             restorer(local).restore(backup)
@@ -265,7 +272,7 @@ class BackupRestoreTest {
     }
 
     @Test
-    fun `a legacy file that changes a default stamps the group 0 and marks it dirty`() = runTest {
+    fun `a legacy file that changes a default stamps the group 1 and marks it dirty`() = runTest {
         val source = newDatabase()
         changePreferences(source)
         val backup = legacy(exporter(source).exportData())
@@ -275,7 +282,46 @@ class BackupRestoreTest {
 
         val row = fresh.appSettingsQueries.selectSettings().awaitAsOne()
         assertEquals("DARK", row.theme)
-        assertEquals(0L, row.displayPreferencesUpdatedAtEpochMs, "older than any real change, so it never beats one on the account")
+        assertEquals(
+            DisplayPreferencesRestorer.LEGACY_RESTORE_STAMP,
+            row.displayPreferencesUpdatedAtEpochMs,
+            "older than any real change, so it never beats one on the account; never 0, which is the backfill's",
+        )
+        assertEquals(true, row.displayPreferencesDirty)
+    }
+
+    @Test
+    fun `a legacy fill onto a backfilled group stamped 0 raises it to 1, so sync cannot take it for the backfill`() = runTest {
+        val source = newDatabase()
+        changePreferences(source)
+        val backup = legacy(exporter(source).exportData())
+
+        val local = newDatabase()
+        local.appSettingsQueries.run {
+            ensureRow()
+            updateRegion("FR")
+            // What 26.sqm's backfill leaves on an upgraded install that had changed a preference.
+            restoreDisplayPreferences(
+                theme = "SYSTEM",
+                language = "",
+                region = "FR",
+                animationsEnabled = true,
+                triageDeckAnimations = true,
+                tickAnimations = true,
+                triageControlScheme = "FOUR_WAY",
+                triageSnoozePeriod = "ONE_WEEK",
+                triageSnoozePlacement = "MIXED_IN",
+                mutedGenresInSearch = false,
+                stampEpochMs = 0L,
+                isDirty = true,
+            ).await()
+        }
+
+        restorer(local).restore(backup)
+
+        val row = local.appSettingsQueries.selectSettings().awaitAsOne()
+        assertEquals("DARK", row.theme)
+        assertEquals(DisplayPreferencesRestorer.LEGACY_RESTORE_STAMP, row.displayPreferencesUpdatedAtEpochMs)
         assertEquals(true, row.displayPreferencesDirty)
     }
 
@@ -289,7 +335,7 @@ class BackupRestoreTest {
         local.appSettingsQueries.run {
             ensureRow()
             updateRegion("FR")
-            markDisplayPreferencesChanged(nowEpochMs = 4_000L)
+            markDisplayPreferencesChanged(nowEpochMs = 4_000L).await()
         }
 
         restorer(local).restore(backup)
@@ -337,7 +383,7 @@ class BackupRestoreTest {
     }
 
     @Test
-    fun `the choice marker is taken when the device has none, and the newer stamp wins otherwise`() = runTest {
+    fun `the choice marker is taken when the device has none, and the earlier choice wins otherwise`() = runTest {
         val source = newDatabase()
         source.mutedGenreChoiceQueries.upsert(defaultsAtChoice = "tv:10767:Talk", updatedAtEpochMs = 5_000L, isDirty = false)
         val backup = exporter(source).exportData()
@@ -348,10 +394,17 @@ class BackupRestoreTest {
         assertEquals("tv:10767:Talk", taken.defaultsAtChoice)
         assertEquals(true, taken.isDirty, "the restored marker is dirty with the backup's stamp")
 
-        val newer = newDatabase()
-        newer.mutedGenreChoiceQueries.upsert(defaultsAtChoice = "", updatedAtEpochMs = 9_000L, isDirty = false)
-        restorer(newer).restore(backup)
-        assertEquals("", newer.mutedGenreChoiceQueries.select().awaitAsOne().defaultsAtChoice, "the local marker is newer, so it stays")
+        // ADR 0036, #813: the device that chose first keeps its snapshot. The backup's 5_000 is earlier than 9_000, so it wins...
+        val later = newDatabase()
+        later.mutedGenreChoiceQueries.upsert(defaultsAtChoice = "", updatedAtEpochMs = 9_000L, isDirty = false)
+        restorer(later).restore(backup)
+        assertEquals("tv:10767:Talk", later.mutedGenreChoiceQueries.select().awaitAsOne().defaultsAtChoice, "the backup's earlier choice replaces a later local one")
+
+        // ...and an earlier local choice stays, whatever the backup's stamp is.
+        val earlier = newDatabase()
+        earlier.mutedGenreChoiceQueries.upsert(defaultsAtChoice = "", updatedAtEpochMs = 1_000L, isDirty = false)
+        restorer(earlier).restore(backup)
+        assertEquals("", earlier.mutedGenreChoiceQueries.select().awaitAsOne().defaultsAtChoice, "the local marker is the earlier choice, so it stays")
     }
 
     @Test
@@ -739,3 +792,5 @@ class BackupRestoreTest {
         const val SHOW = "tmdb:tv:1399"
     }
 }
+
+private val HORROR = MutedGenreEntry(GenreKey(MediaType.MOVIE, "27"), "Horror")

@@ -85,7 +85,7 @@ class RemoteApplierRewatchMarkTest {
         database.episodePlayQueries.upsert(PLAY_ID, EPISODE, SERIES, 1_000L, 2_000L, true, false, false, false)
         val sent = mutableListOf<Boolean>()
 
-        LocalChangeLog(database).pushDirty { changes ->
+        LocalChangeLog(database).pushDirty(mutedGenreChoiceStamp = null) { changes ->
             sent += changes.episodePlays.map { it.rewatch }
             // A restore lands while this push is in flight.
             if (changes.episodePlays.isNotEmpty()) database.episodePlayQueries.markRewatchDirty(PLAY_ID)
@@ -93,7 +93,7 @@ class RemoteApplierRewatchMarkTest {
         }
         assertTrue(database.episodePlayQueries.selectById(PLAY_ID).awaitAsOne().isDirty)
 
-        LocalChangeLog(database).pushDirty { changes ->
+        LocalChangeLog(database).pushDirty(mutedGenreChoiceStamp = null) { changes ->
             sent += changes.episodePlays.map { it.rewatch }
             Result.success(Unit)
         }
@@ -108,7 +108,7 @@ class RemoteApplierRewatchMarkTest {
         database.episodePlayQueries.upsert(PLAY_ID, EPISODE, SERIES, 1_000L, 10_000L, true, true, false, true)
         val sent = mutableListOf<Boolean>()
 
-        LocalChangeLog(database).pushDirty { changes ->
+        LocalChangeLog(database).pushDirty(mutedGenreChoiceStamp = null) { changes ->
             sent += changes.episodePlays.map { it.merged }
             // The person clears the episode's history, with the clock behind the row.
             if (changes.episodePlays.isNotEmpty()) database.episodePlayQueries.deleteAllForEpisode(9_000L, EPISODE)
@@ -116,7 +116,7 @@ class RemoteApplierRewatchMarkTest {
         }
         assertTrue(database.episodePlayQueries.selectById(PLAY_ID).awaitAsOne().isDirty)
 
-        LocalChangeLog(database).pushDirty { changes ->
+        LocalChangeLog(database).pushDirty(mutedGenreChoiceStamp = null) { changes ->
             sent += changes.episodePlays.map { it.merged }
             Result.success(Unit)
         }

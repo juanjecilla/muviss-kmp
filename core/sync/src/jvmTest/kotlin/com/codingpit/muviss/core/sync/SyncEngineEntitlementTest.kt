@@ -127,6 +127,9 @@ class SyncEngineEntitlementTest {
                     clock.advanceTo(5_001L)
                     return backend.push(changes)
                 }
+
+                // `by` forwards the bound variant to the inner backend's own push, bypassing the one above.
+                override suspend fun pushAs(accountId: String, changes: SyncChangeSet): Result<Unit> = push(changes)
             },
             database,
             ImmediateDispatchers(UnconfinedTestDispatcher()),

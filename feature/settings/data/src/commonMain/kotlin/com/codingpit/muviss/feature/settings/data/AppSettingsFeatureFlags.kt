@@ -86,7 +86,7 @@ class AppSettingsFeatureFlags(
 
     override suspend fun setTriageControlScheme(scheme: TriageControlScheme) = withContext(dispatchers.io) {
         ensureRow()
-        queries.updateTriageControlSchemeStamped(scheme.name, clock.nowEpochMs())
+        queries.updateTriageControlSchemeStamped(scheme.name, clock.nowEpochMs()).await()
         Unit
     }
 
@@ -94,19 +94,19 @@ class AppSettingsFeatureFlags(
     // through here (`ApplySystemMotionDefault` writes the column directly), because it is not a change.
     override suspend fun setAnimationsEnabled(enabled: Boolean) = withContext(dispatchers.io) {
         ensureRow()
-        queries.updateAnimationsEnabledStamped(enabled, clock.nowEpochMs())
+        queries.updateAnimationsEnabledStamped(enabled, clock.nowEpochMs()).await()
         Unit
     }
 
     override suspend fun setTriageDeckAnimations(enabled: Boolean) = withContext(dispatchers.io) {
         ensureRow()
-        queries.updateTriageDeckAnimationsStamped(enabled, clock.nowEpochMs())
+        queries.updateTriageDeckAnimationsStamped(enabled, clock.nowEpochMs()).await()
         Unit
     }
 
     override suspend fun setTickAnimations(enabled: Boolean) = withContext(dispatchers.io) {
         ensureRow()
-        queries.updateTickAnimationsStamped(enabled, clock.nowEpochMs())
+        queries.updateTickAnimationsStamped(enabled, clock.nowEpochMs()).await()
         Unit
     }
 
@@ -118,13 +118,13 @@ class AppSettingsFeatureFlags(
 
     override suspend fun setTriageSnoozePeriod(period: SnoozePeriod) = withContext(dispatchers.io) {
         ensureRow()
-        queries.updateTriageSnoozePeriodStamped(period.name, clock.nowEpochMs())
+        queries.updateTriageSnoozePeriodStamped(period.name, clock.nowEpochMs()).await()
         Unit
     }
 
     override suspend fun setTriageSnoozePlacement(placement: SnoozePlacement) = withContext(dispatchers.io) {
         ensureRow()
-        queries.updateTriageSnoozePlacementStamped(placement.name, clock.nowEpochMs())
+        queries.updateTriageSnoozePlacementStamped(placement.name, clock.nowEpochMs()).await()
         Unit
     }
 

@@ -108,6 +108,12 @@ internal class TestDevice(
         }
     }
 
+    /**
+     * What the settings feature's legacy conversion does, for tests that need one (`PendingLocalConversion`,
+     * #644): the real one is the settings repository's, which `:core:sync` cannot depend on.
+     */
+    var localConversion: PendingLocalConversion = NoOpPendingLocalConversion
+
     var engine = newEngine()
         private set
 
@@ -126,6 +132,7 @@ internal class TestDevice(
         clock,
         titleRefresher = titleRefresher,
         localDataEraser = localDataEraser,
+        localConversion = { localConversion.convert() },
     )
 
     /**
