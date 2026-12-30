@@ -2,16 +2,23 @@ package com.codingpit.muviss.feature.settings.data
 
 import app.cash.sqldelight.async.coroutines.awaitAsOneOrNull
 import com.codingpit.muviss.core.database.MuvissDatabase
+import com.codingpit.muviss.core.sync.MutedGenreChoiceOrder
+import com.codingpit.muviss.feature.settings.domain.MutedGenresCodec
 
 /**
  * Restores the Display Preferences group and the Muted Genres rows (ADR 0036, #642). Kept apart from
  * [SqlDelightBackupRestorer], which is already the size its row-by-row merge needs.
  *
  * The group is one unit with one stamp. A file that carries the stamp takes the backup's group when that
- * stamp is newer than the local one (a null local stamp loses to any backup stamp; a tie keeps local). A
- * legacy file has no stamp, so the group fills field by field over first-run defaults, the way it always
- * did. When that fill changes something, the group becomes dirty: stamp `0` if the device has no stamp
- * (older than anything on the account, the rule `26.sqm`'s backfill uses), otherwise the stamp it has.
+ * stamp is newer than the local one (a null local stamp loses to any backup stamp; a tie keeps local), and
+ * marks every member changed, not only those whose value moved: the restored group is newer than the local one
+ * as a unit, so an older account group must not win back a member the restore left at the local value (#801).
+ * A legacy file has no stamp, so the group fills field by field over first-run defaults, the way it always
+ * did, and marks only the members the fill changed. When that fill changes something, the group becomes dirty with the stamp it has, or
+ * [LEGACY_RESTORE_STAMP] when that is none or `0`: older than any edit a person makes, so the account's
+ * group still wins, but never `0`, which is `26.sqm`'s backfill alone. Sync replaces a dirty group stamped
+ * `0` whole, so a restore left at `0` would be lost to the account's copy of the same age, including the
+ * one this device is pushing at that moment (ADR 0036, #801).
  *
  * Device switches are never written here. Callers run this inside the restore's transaction.
  */
@@ -34,6 +41,9 @@ internal class DisplayPreferencesRestorer(private val database: MuvissDatabase) 
     suspend fun restoreGroup(backup: SettingsExport) {
         val queries = database.appSettingsQueries
         queries.ensureRow()
+        // This device's own legacy list is converted before the backup's choices land, or the backup's marker would
+        // take the place of a list the person made here (ADR 0036). Idempotent, so an already-converted device is a no-op.
+        MutedGenresStore(database).convertLegacy()
         val local = queries.selectSettings().awaitAsOneOrNull() ?: return
         val localGroup = Group(
             theme = local.theme,
@@ -53,6 +63,7 @@ internal class DisplayPreferencesRestorer(private val database: MuvissDatabase) 
             // list sits outside the group and has its own rule.
             if (wins(backupStamp, local.displayPreferencesUpdatedAtEpochMs)) {
                 writeGroup(backup.toGroup(), stamp = backupStamp)
+                queries.markEveryDisplayPreferencesMember().await()
             }
         } else {
             val merged = Group(
@@ -68,25 +79,47 @@ internal class DisplayPreferencesRestorer(private val database: MuvissDatabase) 
                 mutedGenresInSearch = if (!localGroup.mutedGenresInSearch) backup.mutedGenresInSearch else localGroup.mutedGenresInSearch,
             )
             if (merged != localGroup) {
-                writeGroup(merged, stamp = local.displayPreferencesUpdatedAtEpochMs ?: 0L)
+                writeGroup(merged, stamp = (local.displayPreferencesUpdatedAtEpochMs ?: 0L).coerceAtLeast(LEGACY_RESTORE_STAMP))
             }
         }
-        // The legacy list (ADR 0031) is restored over its default only, as it always was. Until #644 moves the
-        // live store to decisions, `mutedGenres` is still the legacy string on both sides, and the export writes
-        // that string as is. From #644 on, the export derives it from the effective set (ADR 0036), so a file
-        // that carries the new fields has the same string derived from the decisions.
-        if (local.mutedGenres == DEFAULT_MUTED_GENRES) queries.updateMutedGenres(backup.mutedGenres)
     }
 
     /**
-     * The Muted Genres choice marker (ADR 0036). Takes the backup's marker when the device has none, and
-     * otherwise keeps whichever stamp is newer. Written dirty with the backup's stamp, never the clock.
+     * A legacy file (no choice marker, no decisions) carries only the Muted Genres string. It restores through the
+     * same conversion a device runs on its own string, and only onto a device that has never chosen (ADR 0036).
+     */
+    suspend fun restoreLegacyMutedGenres(legacy: String) {
+        database.appSettingsQueries.selectSettings().awaitAsOneOrNull() ?: return
+        MutedGenresStore(database).restoreLegacy(MutedGenresCodec.decode(legacy))
+    }
+
+    /**
+     * The Muted Genres choice marker (ADR 0036, #813). Takes the backup's marker when the device has none, and
+     * otherwise keeps whichever choice is earlier, the same order sync merges by. Written dirty with the backup's
+     * stamp, never the clock.
+     *
+     * A local marker stamped `0` is a converted legacy list: the genres it kept from the defaults have no decision
+     * row, only the snapshot mutes them. Before the backup's snapshot replaces it, those genres are written as live
+     * decisions at stamp `0`, so the list the person made here survives (#814); any decision the backup carries for
+     * the same genre is newer and still wins.
      */
     suspend fun restoreChoice(row: MutedGenreChoiceExport) {
         val queries = database.mutedGenreChoiceQueries
         val local = queries.select().awaitAsOneOrNull()
-        if (!wins(row.updatedAtEpochMs, local?.updatedAtEpochMs)) return
+        if (local != null && !MutedGenreChoiceOrder.isEarlier(row.updatedAtEpochMs, row.defaultsAtChoice, local.updatedAtEpochMs, local.defaultsAtChoice)) return
+        if (local?.updatedAtEpochMs == 0L) pinConvertedDefaults(local.defaultsAtChoice)
         queries.upsert(defaultsAtChoice = row.defaultsAtChoice, updatedAtEpochMs = row.updatedAtEpochMs, isDirty = true)
+    }
+
+    /** Writes each genre of a converted marker's snapshot that has no decision as a live one, dirty, at stamp `0`. */
+    private suspend fun pinConvertedDefaults(defaultsAtChoice: String) {
+        val decisions = database.mutedGenreQueries
+        MutedGenresCodec.decode(defaultsAtChoice).forEach { entry ->
+            val genreId = entry.key.id.toLongOrNull() ?: return@forEach
+            val mediaType = entry.key.type.wireName
+            if (decisions.selectOne(mediaType = mediaType, genreId = genreId).awaitAsOneOrNull() != null) return@forEach
+            decisions.upsert(mediaType = mediaType, genreId = genreId, name = entry.name, deleted = false, isDirty = true, updatedAtEpochMs = 0L)
+        }
     }
 
     /**
@@ -95,7 +128,7 @@ internal class DisplayPreferencesRestorer(private val database: MuvissDatabase) 
      */
     suspend fun restoreDecision(row: MutedGenreExport): Boolean {
         val queries = database.mutedGenreQueries
-        val genreId = row.genreId.toLong()
+        val genreId = row.genreId
         val local = queries.selectOne(mediaType = row.mediaType, genreId = genreId).awaitAsOneOrNull()
         if (!wins(row.updatedAtEpochMs, local?.updatedAtEpochMs)) return false
         queries.upsert(
@@ -123,7 +156,7 @@ internal class DisplayPreferencesRestorer(private val database: MuvissDatabase) 
             mutedGenresInSearch = group.mutedGenresInSearch,
             stampEpochMs = stamp,
             isDirty = true,
-        )
+        ).await()
     }
 
     private fun SettingsExport.toGroup() = Group(
@@ -139,7 +172,10 @@ internal class DisplayPreferencesRestorer(private val database: MuvissDatabase) 
         mutedGenresInSearch = mutedGenresInSearch,
     )
 
-    private companion object {
+    internal companion object {
+        /** The stamp a legacy restore writes over none or `0`: see the class KDoc. */
+        const val LEGACY_RESTORE_STAMP = 1L
+
         // A fresh `appSettings` row, as `ensureRow` seeds it. Mirrors AppSettings.sq: a field equal to
         // its seed has not been chosen, so a legacy restore may fill it.
         const val DEFAULT_THEME = "SYSTEM"
@@ -148,7 +184,6 @@ internal class DisplayPreferencesRestorer(private val database: MuvissDatabase) 
         const val DEFAULT_SCHEME = "FOUR_WAY"
         const val DEFAULT_SNOOZE_PERIOD = "ONE_WEEK"
         const val DEFAULT_SNOOZE_PLACEMENT = "MIXED_IN"
-        const val DEFAULT_MUTED_GENRES = "tv:10767:Talk;tv:10763:News;tv:10764:Reality"
     }
 }
 

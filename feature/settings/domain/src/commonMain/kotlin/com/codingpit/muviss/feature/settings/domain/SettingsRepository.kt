@@ -40,6 +40,13 @@ interface SettingsRepository {
     /** Whether typed search also hides muted genres. */
     suspend fun setMutedGenresInSearch(enabled: Boolean)
 
+    /**
+     * Converts this device's legacy Muted Genres string into a marker and decisions, once (ADR 0036, #644).
+     * Idempotent. Sync calls it before every cycle, through `:core:sync`'s `PendingLocalConversion`, because an
+     * account marker pulled first would make the list look already chosen. Nothing to convert by default.
+     */
+    suspend fun convertLegacyMutedGenres() = Unit
+
     /** A JSON dump of the saved library (`collectionEntry`) + watch progress (`episodeProgress`) tables. */
     suspend fun exportData(): String
 }

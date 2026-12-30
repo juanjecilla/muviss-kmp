@@ -128,6 +128,10 @@ class FakeIos
     @checked = []
   end
 
+  def configured?
+    true
+  end
+
   def build_listed?(version, code)
     @checked << [version, code]
     result = @listed.fetch(code, false)
@@ -1501,6 +1505,11 @@ class ReleasePromotionTest < Minitest::Test
     add_rc("1.8.0", rc: 1, code: 1_080_001)
   end
 
+  def retire_with(ios, ios_never_built:)
+    ReleasePromotion.new(github: @github, git: @git, play: @play, sentry: @sentry, today: Date.new(2026, 12, 15),
+                         apply: true, out: @out, ios: ios).retire("1.8.0", "1.8.1", ios_never_built: ios_never_built)
+  end
+
   def retire_against_asc(status:, body:, ios_never_built:)
     env = { "APP_STORE_CONNECT_KEY_ID" => "k", "APP_STORE_CONNECT_ISSUER_ID" => "i", "APP_STORE_CONNECT_KEY_P8" => "p" }
     ios = ReleasePromotionAdapters::AppStore.new(env, transport: ScriptedAsc.new(builds_status: status, builds_body: body),
@@ -1619,6 +1628,27 @@ class ReleasePromotionTest < Minitest::Test
     error = assert_raises(RuntimeError) { retire("1.8.0", "1.8.1") }
     assert_match(/is on TestFlight/, error.message)
     refute issue_for("1.8.0")["closed"], "nothing is closed on a refusal"
+  end
+
+  # With no App Store Connect key, TestFlight cannot be asked at all, and the repository's CI could not have uploaded.
+  def test_retire_without_an_app_store_connect_key_accepts_ios_never_built
+    stale_ios_track
+    @git.remote_by_version = { "1.8.0" => ["v1.8.0-rc1"] }
+    @git.codes["v1.8.0-rc1"] = 1_080_001
+    @ios.listed = {}
+    retire_with(ReleasePromotionAdapters::AppStore.new({}), ios_never_built: true)
+
+    assert_match(/TestFlight not checked/, @out.string)
+  end
+
+  def test_retire_without_an_app_store_connect_key_still_refuses_without_ios_never_built
+    stale_ios_track
+    @git.remote_by_version = { "1.8.0" => ["v1.8.0-rc1"] }
+    @git.codes["v1.8.0-rc1"] = 1_080_001
+    @ios.listed = {}
+    error = assert_raises(RuntimeError) { retire_with(ReleasePromotionAdapters::AppStore.new({}), ios_never_built: false) }
+
+    assert_match(/App Store Connect key is not set/, error.message)
   end
 
   def test_retire_refuses_a_pre_ios_version_with_an_rc_and_no_build_unless_the_operator_says_ios_never_built
