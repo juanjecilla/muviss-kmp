@@ -445,11 +445,21 @@ internal class RemoteApplier(private val database: MuvissDatabase, private val c
      * The Muted Genres marker (ADR 0036, #644, #813). It is a snapshot, not a set to merge, and the earliest choice
      * wins: the pulled marker replaces the local one only when it is the earlier choice, dirty or clean. A dirty
      * local marker that is earlier is kept, and is pushed, where the server keeps it for the same reason.
+     *
+     * A clean local marker that is strictly earlier than the account's is kept too, but marked dirty: the account
+     * holds a later one only because a write under the previous last-write-wins rule replaced it, and nothing else
+     * would ever send it back. An equal marker is not marked, which would loop.
      */
     private suspend fun applyMutedGenreChoice(change: MutedGenreChoiceChange) {
         val queries = database.mutedGenreChoiceQueries
         val local = queries.select().awaitAsOneOrNull()
-        if (local != null && !MutedGenreChoiceOrder.isEarlier(change.updatedAtEpochMs, change.defaultsAtChoice, local.updatedAtEpochMs, local.defaultsAtChoice)) return
+        if (local != null && !MutedGenreChoiceOrder.isEarlier(change.updatedAtEpochMs, change.defaultsAtChoice, local.updatedAtEpochMs, local.defaultsAtChoice)) {
+            val localIsEarlier = MutedGenreChoiceOrder.isEarlier(local.updatedAtEpochMs, local.defaultsAtChoice, change.updatedAtEpochMs, change.defaultsAtChoice)
+            if (localIsEarlier && !local.isDirty) {
+                queries.upsert(defaultsAtChoice = local.defaultsAtChoice, updatedAtEpochMs = local.updatedAtEpochMs, isDirty = true)
+            }
+            return
+        }
         queries.upsert(defaultsAtChoice = change.defaultsAtChoice, updatedAtEpochMs = change.updatedAtEpochMs, isDirty = false)
     }
 

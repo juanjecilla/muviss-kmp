@@ -278,6 +278,16 @@ class FakeSupabaseServer(
         check(result == null) { "seed rejected: $result" }
     }
 
+    /**
+     * Replaces a single-row table's stored row as the pre-#813 last-write-wins trigger did: the new row wins whatever
+     * its stamp, where [seed] would keep the earlier choice. For a table with no key columns, such as
+     * `muted_genre_choice`, the account's row is the only one.
+     */
+    fun replaceAsLegacyWrite(table: String, userId: String, row: JsonObject) {
+        synchronized(lock) { store(table).remove("$userId|") }
+        seed(table, userId, row)
+    }
+
     /** The highest `server_seq` handed out so far. */
     fun lastSeq(): Long = synchronized(lock) { nextSeq - 1 }
 

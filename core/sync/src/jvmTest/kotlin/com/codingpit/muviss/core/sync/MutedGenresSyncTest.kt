@@ -297,6 +297,45 @@ class MutedGenresSyncTest {
     }
 
     @Test
+    fun `a_clean_earlier_marker_the_account_overwrote_is_sent_back_and_the_account_keeps_it`() = runTest {
+        // A chose at 1_000 and synced: the account and A agree, and A's marker is clean. A later snapshot then
+        // replaced it on the account under the previous last-write-wins trigger. A's pull must not leave it there
+        // clean: it marks the earlier marker dirty, the next cycle sends it, and the server keeps it (#813).
+        val a = device()
+        a.chooseUnder(DEFAULTS, at = 1_000L)
+        a.choose(mediaType = "tv", genreId = TALK, name = "Talk", muted = false, at = 1_000L)
+        a.sync()
+        assertFalse(a.marker()?.isDirty ?: true, "A's marker is clean once the account holds it")
+
+        server.replaceAsLegacyWrite(
+            "muted_genre_choice",
+            ACCOUNT,
+            JsonObject(
+                mapOf(
+                    "defaults_at_choice" to JsonPrimitive(DEFAULTS_NEWER),
+                    "updated_at_epoch_ms" to JsonPrimitive(2_000L),
+                ),
+            ),
+        )
+
+        a.sync()
+        assertEquals(DEFAULTS_NEWER, accountMarker()?.text("defaults_at_choice"), "the first cycle only pulls the later one")
+        assertEquals(DEFAULTS, a.marker()?.defaultsAtChoice, "A keeps its earlier snapshot")
+        assertTrue(a.marker()?.isDirty == true, "the earlier marker is queued to be sent")
+
+        a.sync()
+        assertEquals(DEFAULTS, accountMarker()?.text("defaults_at_choice"), "the account takes the earlier snapshot back")
+        assertEquals(1_000L, accountMarker()?.getValue("updated_at_epoch_ms")?.jsonPrimitive?.content?.toLong())
+        assertEquals(DEFAULTS, a.marker()?.defaultsAtChoice)
+        assertFalse(a.marker()?.isDirty ?: true, "the push cleared A's marker")
+
+        // An equal marker is not marked again: a further cycle sends nothing for it.
+        server.clearRecordedRequests()
+        a.sync()
+        assertTrue(server.requestsTo("muted_genre_choice").none { it.isUpsert }, "no push loop on an equal marker")
+    }
+
+    @Test
     fun `a_dated_choice_wins_over_a_legacy_marker_stamped_zero_in_either_order`() = runTest {
         // Rule A (#813): a legacy conversion is undated and yields to any dated choice, as under last-write-wins.
         val a = device()
