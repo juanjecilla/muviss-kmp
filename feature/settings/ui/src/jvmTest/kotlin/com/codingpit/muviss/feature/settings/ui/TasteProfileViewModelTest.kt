@@ -170,6 +170,19 @@ class TasteProfileViewModelTest {
     }
 
     @Test
+    fun a_saved_channel_is_listed_under_services_and_only_the_other_channels_under_more_services() = runTest {
+        // Saved channel 2100 is not a curated service: it must read as liked once, and 2200 is the only one left for More services.
+        val api = FakeTasteApi().apply { liked.value = listOf(TasteItem(TasteKind.SERVICE, "2100", "Some Channel")) }
+        val listed = listOf(service("2100", "Some Channel"), service("2200", "Other Channel"))
+        val (vm, _) = viewModel(api, emptySet(), FakeCatalog(), FakeServices(mapOf("US" to listed)), region = "US")
+
+        val state = vm.state.first { it.moreServices.isNotEmpty() }
+
+        assertTrue(state.services.single { it.item.value == "2100" }.liked)
+        assertEquals(listOf("2200"), state.moreServices.map { it.item.value })
+    }
+
+    @Test
     fun a_genre_muted_after_load_is_disabled_without_a_reload() = runTest {
         val (vm, repository) = viewModel(FakeTasteApi(), emptySet(), FakeCatalog())
         assertFalse(vm.state.first { !it.loading }.tvGenres.single { it.item.value == "tv:10767" }.muted)

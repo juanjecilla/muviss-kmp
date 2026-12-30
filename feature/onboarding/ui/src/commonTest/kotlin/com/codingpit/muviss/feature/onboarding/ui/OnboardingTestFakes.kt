@@ -129,9 +129,15 @@ internal class FakeTasteProfileApi : TasteProfileApi {
     /** What TMDB's live catalogue lists for the region, for "More services" (#1286). */
     var catalogue: List<TasteItem> = emptyList()
 
+    /** The region the last catalogue request asked for. */
+    var requestedRegion: String? = null
+
     override fun observe(): Flow<List<TasteItem>> = liked
 
-    override suspend fun catalogueServices(region: String): List<TasteItem> = catalogue
+    override suspend fun catalogueServices(region: String): List<TasteItem> {
+        requestedRegion = region
+        return catalogue
+    }
 
     override suspend fun setLiked(item: TasteItem, liked: Boolean): Boolean {
         gate?.await()

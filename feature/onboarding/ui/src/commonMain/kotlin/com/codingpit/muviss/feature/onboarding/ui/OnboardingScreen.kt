@@ -106,6 +106,7 @@ import com.codingpit.muviss.feature.onboarding.ui.generated.resources.onboarding
 import com.codingpit.muviss.feature.onboarding.ui.generated.resources.onboarding_taste_formats
 import com.codingpit.muviss.feature.onboarding.ui.generated.resources.onboarding_taste_more
 import com.codingpit.muviss.feature.onboarding.ui.generated.resources.onboarding_taste_more_services
+import com.codingpit.muviss.feature.onboarding.ui.generated.resources.onboarding_taste_more_services_unavailable
 import com.codingpit.muviss.feature.onboarding.ui.generated.resources.onboarding_taste_movie_genre_10749
 import com.codingpit.muviss.feature.onboarding.ui.generated.resources.onboarding_taste_movie_genre_10751
 import com.codingpit.muviss.feature.onboarding.ui.generated.resources.onboarding_taste_movie_genre_16
@@ -397,6 +398,7 @@ private fun PageContent(
             if (state.moreServicesOpen) {
                 TasteGroup(Res.string.onboarding_taste_all_services, state.moreServices, state, onTasteToggled) { it.label }
             } else {
+                if (state.moreServicesUnavailable) PageText(stringResource(Res.string.onboarding_taste_more_services_unavailable), error = true)
                 TextButton(onClick = onMoreServices, modifier = Modifier.testTag(ONBOARDING_TASTE_MORE_SERVICES_TAG)) {
                     Text(stringResource(Res.string.onboarding_taste_more_services))
                 }

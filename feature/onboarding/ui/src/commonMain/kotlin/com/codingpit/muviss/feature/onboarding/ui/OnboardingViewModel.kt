@@ -93,6 +93,8 @@ data class OnboardingUiState(
     /** TMDB's full catalogue minus [services], shown behind "More services" (#1286). Empty until asked. */
     val moreServices: List<TasteItem> = emptyList(),
     val moreServicesOpen: Boolean = false,
+    /** The last "More services" ask came back empty (offline, or no catalogue): the page says so and the action stays for a retry. */
+    val moreServicesUnavailable: Boolean = false,
 ) {
     val page: OnboardingPage? get() = pages.getOrNull(index)
     val isFirst: Boolean get() = index == 0
@@ -124,6 +126,9 @@ class OnboardingViewModel(
 
     /** What the person has saved, as stored: an unlike removes the saved row, which may be another region's id for the same service. */
     private var savedTaste: List<TasteItem> = emptyList()
+
+    /** TMDB's raw catalogue for the region as last loaded. Kept whole, so [moreServices] is re-derived after every change. */
+    private var catalogue: List<TasteItem> = emptyList()
 
     /**
      * Every write this page starts, so [finish] can wait for them. Leaving cancels the view model's scope,
@@ -161,21 +166,37 @@ class OnboardingViewModel(
                 // A saved service the device region's list already covers (by id or as the same service, #1297) reads
                 // through that chip; only the rest is offered after the list, so a legacy choice stays visible (#1285).
                 val saved = items.filter { it.kind == TasteKind.SERVICE && _state.value.services.none { offered -> sameService(it, offered) } }
-                _state.update { it.copy(likedTaste = likedIds(items), savedServices = saved) }
+                _state.update { it.copy(likedTaste = likedIds(items), savedServices = saved).withMoreServices() }
             }
             .launchInReporting(viewModelScope)
         loadGenrePosters()
     }
 
-    /** The "More services" action (#1286): TMDB's live catalogue for the region, minus what the page already offers. */
+    /**
+     * The "More services" action (#1286): TMDB's live catalogue for the region. The raw catalogue is kept and the
+     * list shown is derived from it after every load and every change to what is saved (see [withMoreServices]).
+     * An empty answer (offline, or both requests failed) keeps the action on the page, so the person can ask again.
+     */
     fun onMoreServices() {
         if (finishing) return
         viewModelScope.launchReporting {
-            // Leave out what the page already shows, the curated list and the saved services, by the same service (#1297).
-            val shown = _state.value.let { it.services + it.savedServices }
-            val more = tasteProfile.catalogueServices(serviceRegion).filter { candidate -> shown.none { sameService(it, candidate) } }
-            _state.update { it.copy(moreServices = more, moreServicesOpen = true) }
+            val loaded = tasteProfile.catalogueServices(serviceRegion)
+            if (loaded.isEmpty()) {
+                _state.update { it.copy(moreServicesUnavailable = true) }
+                return@launchReporting
+            }
+            catalogue = loaded
+            _state.update { it.copy(moreServicesOpen = true, moreServicesUnavailable = false).withMoreServices() }
         }
+    }
+
+    /**
+     * The catalogue minus what the page already shows (the curated list and the saved services), by the same
+     * service (#1297). Re-derived, so a service liked from this list leaves it, and one unliked returns to it.
+     */
+    private fun OnboardingUiState.withMoreServices(): OnboardingUiState {
+        val shown = services + savedServices
+        return copy(moreServices = catalogue.filter { candidate -> shown.none { sameService(it, candidate) } })
     }
 
     /**
