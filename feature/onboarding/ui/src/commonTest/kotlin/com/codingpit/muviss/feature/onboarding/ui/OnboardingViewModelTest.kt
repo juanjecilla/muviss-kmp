@@ -95,6 +95,57 @@ class OnboardingViewModelTest {
     }
 
     @Test
+    fun a_saved_legacy_id_the_region_lists_under_another_id_reads_through_that_chip() = runTest {
+        // Paramount+ was saved as 531 before the US list moved it to 2303 (#1285). It is the same service, so the
+        // 2303 chip reads as liked and is not offered a second time.
+        val legacy = TasteItem(TasteKind.SERVICE, "531", "Paramount+")
+        taste.liked.value = listOf(legacy)
+        val vm = viewModel()
+
+        assertEquals(setOf("SERVICE:531", "SERVICE:2303"), vm.state.value.likedTaste)
+        assertTrue(vm.state.value.savedServices.isEmpty())
+        assertFalse(TasteChoices.services.any { it.id == legacy.id }, "the fixed list is unchanged by a saved choice")
+
+        val chip = vm.state.value.services.single { it.id == "SERVICE:2303" }
+        vm.onTasteToggled(chip, liked = false)
+        assertEquals(listOf(legacy to false), taste.writes, "unliking the chip clears the saved legacy row")
+    }
+
+    @Test
+    fun a_saved_service_no_region_list_covers_is_offered_after_the_list_and_can_be_unliked() = runTest {
+        val movistar = TasteItem(TasteKind.SERVICE, "2241", "Movistar Plus+")
+        taste.liked.value = listOf(movistar)
+        val vm = viewModel()
+
+        assertEquals(listOf(movistar), vm.state.value.savedServices)
+        assertTrue(movistar.id in vm.state.value.likedTaste)
+
+        vm.onTasteToggled(movistar, liked = false)
+        assertEquals(listOf(movistar to false), taste.writes)
+    }
+
+    @Test
+    fun a_german_first_run_offers_the_german_list_and_a_saved_us_paramount_reads_through_the_german_chip() = runTest {
+        settings.serviceRegion = "DE"
+        val usParamount = TasteItem(TasteKind.SERVICE, "2303", "Paramount+")
+        taste.liked.value = listOf(usParamount)
+        val vm = viewModel()
+
+        assertEquals(TasteChoices.servicesFor("DE").map { it.id }, vm.state.value.services.map { it.id })
+        assertTrue(vm.state.value.savedServices.isEmpty(), "531 is the German chip for the same service")
+        assertTrue("SERVICE:531" in vm.state.value.likedTaste)
+    }
+
+    @Test
+    fun a_saved_service_in_the_fixed_list_is_not_offered_twice() = runTest {
+        taste.liked.value = listOf(TasteChoices.services.first())
+        val vm = viewModel()
+
+        assertTrue(vm.state.value.savedServices.isEmpty())
+        assertEquals(setOf(TasteChoices.services.first().id), vm.state.value.likedTaste)
+    }
+
+    @Test
     fun it_starts_on_the_welcome_page_and_always_ends_on_done() = runTest {
         val state = viewModel().state.value
         assertEquals(OnboardingPage.WELCOME, state.page)

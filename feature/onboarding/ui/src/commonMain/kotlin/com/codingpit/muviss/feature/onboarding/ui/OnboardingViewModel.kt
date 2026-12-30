@@ -81,6 +81,11 @@ data class OnboardingUiState(
     val genrePosters: Map<MutedGenreChoice, List<String>> = emptyMap(),
     /** [TasteItem.id]s the person currently likes; the Taste page's chips read it. */
     val likedTaste: Set<String> = emptySet(),
+    /**
+     * Liked services the device region's list does not offer (#1285): a choice saved under an id another region uses,
+     * such as Paramount+ as `531`. The Taste page adds them after the list, so the person can see and unlike them.
+     */
+    val savedServices: List<TasteItem> = emptyList(),
     /** [TasteItem.id]s whose write is still in flight; their chips are disabled until it lands, so a second tap cannot race it. */
     val tastePending: Set<String> = emptySet(),
     /** The services the Taste page offers: the device region's list (#1298), fixed at construction. */
@@ -147,7 +152,10 @@ class OnboardingViewModel(
         tasteProfile.observe()
             .onEach { items ->
                 savedTaste = items
-                _state.update { it.copy(likedTaste = likedIds(items)) }
+                // A saved service the device region's list already covers (by id or as the same service, #1297) reads
+                // through that chip; only the rest is offered after the list, so a legacy choice stays visible (#1285).
+                val saved = items.filter { it.kind == TasteKind.SERVICE && _state.value.services.none { offered -> sameService(it, offered) } }
+                _state.update { it.copy(likedTaste = likedIds(items), savedServices = saved) }
             }
             .launchInReporting(viewModelScope)
         loadGenrePosters()
