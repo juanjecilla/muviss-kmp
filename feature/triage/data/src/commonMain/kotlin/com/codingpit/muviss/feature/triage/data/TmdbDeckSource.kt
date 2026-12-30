@@ -4,6 +4,7 @@ import com.codingpit.muviss.core.common.AppDispatchers
 import com.codingpit.muviss.core.network.MetadataProviderRegistry
 import com.codingpit.muviss.feature.triage.domain.DeckSource
 import com.codingpit.muviss.models.Genre
+import com.codingpit.muviss.models.MediaId
 import com.codingpit.muviss.models.MediaSummary
 import com.codingpit.muviss.models.MediaType
 import com.codingpit.muviss.models.PagedResult
@@ -40,6 +41,10 @@ class TmdbDeckSource(
 
     override suspend fun genres(type: MediaType): Result<List<Genre>> = withContext(dispatchers.io) {
         runSuspendCatchingUnlessCancelled { registry.require(SourceId.TMDB).genres(type) }
+    }
+
+    override suspend fun summary(id: MediaId): Result<MediaSummary> = withContext(dispatchers.io) {
+        runSuspendCatchingUnlessCancelled { registry.forId(id).summary(id) }
     }
 
     /**
