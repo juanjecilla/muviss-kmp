@@ -2,6 +2,7 @@ package com.codingpit.muviss.feature.settings.data
 
 import com.codingpit.muviss.core.common.AppDispatchers
 import com.codingpit.muviss.core.common.AppVersion
+import com.codingpit.muviss.core.sync.PendingLocalConversion
 import com.codingpit.muviss.core.sync.SyncBackendId
 import com.codingpit.muviss.core.sync.SyncEngine
 import com.codingpit.muviss.core.sync.SyncOutcome
@@ -47,7 +48,7 @@ class MutedGenresLegacySyncTest {
     private val news = MutedGenreEntry(GenreKey(MediaType.TV, "10763"), "News")
     private val horror = MutedGenreEntry(GenreKey(MediaType.MOVIE, "27"), "Horror")
 
-    /** One signed-in installation, wired as the app graph wires it: the settings repository is the engine's preparation. */
+    /** One signed-in installation, wired as the app graph wires it: the settings repository converts the legacy list. */
     private inner class Device(startMillis: Long) {
         val database = inMemoryDatabase()
         private val clock = FakeClock(startMillis)
@@ -82,7 +83,7 @@ class MutedGenresLegacySyncTest {
             database = database,
             dispatchers = dispatchers,
             clock = clock,
-            preparations = listOf(settings),
+            localConversion = PendingLocalConversion { settings.convertLegacyMutedGenres() },
         )
 
         suspend fun sync() {
@@ -109,7 +110,7 @@ class MutedGenresLegacySyncTest {
 
         // Talk follows the other device's dated decision. The rest of the list is this device's own.
         assertEquals(setOf(horror, news), legacy.mutedGenres())
-        assertEquals("0", accountMarkerStamp(), "the legacy choice is the earliest, so its marker is the account's")
+        assertEquals("1000", accountMarkerStamp(), "a dated choice beats a legacy conversion (rule A), so the marker stays the account's")
 
         chosen.sync()
         assertEquals(setOf(horror, news), chosen.mutedGenres(), "and the other device receives the list")
