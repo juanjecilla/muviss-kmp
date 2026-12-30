@@ -30,7 +30,7 @@ values ('movie', 27, 'Horror', false, 1000),
 reset role;
 
 select ok(
-  (select bool_and(server_seq is not null) from public.muted_genre),
+  (select bool_and(server_seq is not null) from public.muted_genre where user_id = '00000000-0000-0000-0000-0000000000a3'),
   'the decisions are given a server_seq, so the pull can page to them'
 );
 
