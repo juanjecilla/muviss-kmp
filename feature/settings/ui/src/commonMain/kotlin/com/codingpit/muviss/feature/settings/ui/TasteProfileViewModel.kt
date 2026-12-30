@@ -10,6 +10,7 @@ import com.codingpit.muviss.feature.settings.api.TasteProfileApi
 import com.codingpit.muviss.feature.settings.domain.LoadGenresUseCase
 import com.codingpit.muviss.feature.settings.domain.LoadServiceCatalogUseCase
 import com.codingpit.muviss.feature.settings.domain.ObserveSettingsUseCase
+import com.codingpit.muviss.feature.settings.domain.SupportedLocales
 import com.codingpit.muviss.feature.settings.domain.TasteCatalog
 import com.codingpit.muviss.feature.settings.domain.TasteRules
 import com.codingpit.muviss.models.Genre
@@ -73,6 +74,9 @@ class TasteProfileViewModel(
     private var serviceCatalog: List<TasteItem>? = null
     private var servicesLoading = true
 
+    /** The region the editor is for; picks the fixed list offered when TMDB could not supply one (#1285). */
+    private var region: String = SupportedLocales.DEFAULT_REGION
+
     init {
         api.observe()
             .onEach { items ->
@@ -92,7 +96,8 @@ class TasteProfileViewModel(
         observeSettings()
             .map { it.region }
             .distinctUntilChanged()
-            .onEach {
+            .onEach { next ->
+                region = next
                 servicesLoading = true
                 serviceCatalog = null
                 publish()
@@ -169,7 +174,7 @@ class TasteProfileViewModel(
         // would otherwise be selectable for a region TMDB may not sell through.
         val offered = when {
             servicesLoading -> emptyList()
-            else -> serviceCatalog ?: TasteCatalog.services
+            else -> serviceCatalog ?: TasteCatalog.servicesFor(region)
         }
         val offeredIds = offered.mapTo(hashSetOf()) { it.id }
         val savedOnly = likedItems.filter { it.kind == TasteKind.SERVICE && it.id !in offeredIds }
