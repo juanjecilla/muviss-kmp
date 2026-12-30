@@ -153,12 +153,17 @@ probe_cleanup() {
       echo "  CLEANUP REFUSED: $table has no DELETE grant for the app, and a hosted probe row is never written there. Remove it by hand." >&2
       return 1
     fi
-    svc=$(local_status SERVICE_ROLE_KEY) || { echo "  CLEANUP FAILED: no service role key on the local stack, so $table is not cleaned." >&2; return 1; }
+    svc=$(local_status SERVICE_ROLE_KEY) || {
+      echo "  CLEANUP FAILED: no service role key on the local stack, so $table is not cleaned." >&2
+      echo "  retry with: DELETE $table where $filter" >&2
+      return 1
+    }
     if http_call -X DELETE "$rest?$filter" -H "apikey: $svc" -H "Authorization: Bearer $svc"; then
       echo "  cleaned up: $table where $filter"
       return 0
     fi
     echo "  CLEANUP FAILED (HTTP $HTTP_CODE): probe rows may remain in $table." >&2
+    echo "  retry with: DELETE $table where $filter" >&2
     return 1
   fi
   if http_call -X DELETE "$rest?$filter" -H "apikey: $ANON" -H "Authorization: Bearer $TOKEN"; then

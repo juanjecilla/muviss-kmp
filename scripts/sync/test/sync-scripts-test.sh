@@ -295,8 +295,11 @@ echo "verify-rls checks each table against a row the owner wrote (#1024)"
 created_tables() {
   python3 -I - "$@" <<'PY'
 import re, sys
-CREATE = re.compile(r'\bcreate\s+table\b', re.I)
-DECL = re.compile(r'\s*create\s+table\s+(?:if\s+not\s+exists\s+)?'
+# Any `create <words> table` is read, so a modifier cannot hide a table from the gate. Only
+# plain and UNLOGGED tables are public tables the gate can name; any other modifier (TEMP,
+# TEMPORARY, GLOBAL, ...) fails it, as does a name it cannot read.
+CREATE = re.compile(r'\bcreate\s+(?:\w+\s+)*table\b', re.I)
+DECL = re.compile(r'\s*create\s+((?:\w+\s+)*)table\s+(?:if\s+not\s+exists\s+)?'
                   r'((?:"[^"]+"|[A-Za-z_][A-Za-z0-9_]*)(?:\s*\.\s*(?:"[^"]+"|[A-Za-z_][A-Za-z0-9_]*))?)', re.I)
 def fail(msg):
     print(msg, file=sys.stderr); sys.exit(2)
@@ -308,11 +311,14 @@ for path in sys.argv[1:]:
         m = DECL.match(stmt)
         if not m:
             fail(f"{path}: cannot read a CREATE TABLE name: {' '.join(stmt.split())[:80]}")
-        parts = [p.strip().strip('"') for p in re.split(r'\s*\.\s*', m.group(1))]
+        modifiers = [w.lower() for w in m.group(1).split()]
+        if modifiers not in ([], ['unlogged']):
+            fail(f"{path}: unsupported CREATE TABLE form ({' '.join(modifiers).upper()}): {' '.join(stmt.split())[:80]}")
+        parts = [p.strip().strip('"') for p in re.split(r'\s*\.\s*', m.group(2))]
         if parts[-1].lower() == 'if':
             fail(f"{path}: cannot read a CREATE TABLE name: {' '.join(stmt.split())[:80]}")
         if len(parts) == 2 and parts[0] != 'public':
-            fail(f"{path}: table outside public: {m.group(1)}")
+            fail(f"{path}: table outside public: {m.group(2)}")
         print(parts[-1])
 PY
 }
@@ -371,6 +377,22 @@ if ! created_tables "$FORMS_DIR/unparseable.sql" >/dev/null 2>&1 \
   pass "a CREATE TABLE that cannot be read, or sits outside public, fails the gate"
 else fail "unreadable declaration was not refused"; fi
 
+# UNLOGGED is a plain public table with one more word in front: it is read in full, in any case.
+printf 'create unlogged table public.unlogged_one (id int);\nCREATE UNLOGGED TABLE IF NOT EXISTS "public"."unlogged_two" (id int);\n' > "$FORMS_DIR/unlogged.sql"
+if [ "$(created_tables "$FORMS_DIR/unlogged.sql" | tr '\n' ' ')" = "unlogged_one unlogged_two " ]; then
+  pass "an UNLOGGED table is read in full, so the gate sees it"
+else fail "unlogged names: $(created_tables "$FORMS_DIR/unlogged.sql" | tr '\n' ' ')"; fi
+if [ "$(unlisted_tables " muted_genre " "$FORMS_DIR/unlogged.sql")" = "unlogged_one unlogged_two " ]; then
+  pass "an UNLOGGED table missing from verify-rls's list is reported as unlisted"
+else fail "unlogged not reported unlisted: $(unlisted_tables " muted_genre " "$FORMS_DIR/unlogged.sql")"; fi
+
+# Other qualifiers are not public tables the gate can name: a temp table is refused, not skipped.
+printf 'create temp table scratch (id int);\n' > "$FORMS_DIR/temp.sql"
+printf 'create global temporary table scratch2 (id int);\n' > "$FORMS_DIR/temporary.sql"
+if ! created_tables "$FORMS_DIR/temp.sql" >/dev/null 2>&1 && ! created_tables "$FORMS_DIR/temporary.sql" >/dev/null 2>&1; then
+  pass "a TEMP or TEMPORARY table fails the gate instead of being skipped"
+else fail "temp table was not refused"; fi
+
 # Thirteen tables, each with an owner probe row on the local stack. The cowatch pair needs a peer, which
 # the local stack creates through the admin API. Hosted needs RLS_PEER_USER_ID.
 run local verify-rls.sh
@@ -389,6 +411,20 @@ lib 'REST=http://127.0.0.1:54321/rest/v1; ANON=anon-key; TOKEN=tok.ABC.def; prob
 if [ "$RC" -eq 0 ] && grep -q "cleaned up: muted_genre" <<<"$OUT" && grep -q '^curl rest-delete-admin$' "$CALLS" && ! grep -q 'rest-delete-denied' "$CALLS"; then
   pass "a no-DELETE-grant table is cleaned with the service role, never with the device's token"
 else fail "no-grant cleanup: rc=$RC out=$OUT calls=$(cat "$CALLS")"; fi
+
+# A privileged cleanup that fails must still print the retry filter, as the device-token path does.
+CURL_ADMIN_DELETE=503 lib 'REST=http://127.0.0.1:54321/rest/v1; ANON=anon-key; TOKEN=tok.ABC.def; probe_cleanup "$REST/muted_genre" "name=eq.x"'
+if [ "$RC" -ne 0 ] && grep -q "CLEANUP FAILED (HTTP 503)" <<<"$OUT" && grep -q "retry with: DELETE muted_genre where name=eq.x" <<<"$OUT" \
+    && ! grep -q "cleaned up" <<<"$OUT" && ! grep -q "svc-key" <<<"$OUT"; then
+  pass "a refused service-role cleanup prints the table, the retry filter, and no key"
+else fail "privileged 503 retry: rc=$RC out=$OUT"; fi
+
+# The same when the local stack has no service role key: the retry filter is still printed.
+SUPA_DOWN=1 lib 'REST=http://127.0.0.1:54321/rest/v1; ANON=anon-key; TOKEN=tok.ABC.def; probe_cleanup "$REST/muted_genre" "name=eq.x"'
+if [ "$RC" -ne 0 ] && grep -q "no service role key" <<<"$OUT" && grep -q "retry with: DELETE muted_genre where name=eq.x" <<<"$OUT" \
+    && ! grep -q "cleaned up" <<<"$OUT" && ! grep -q "rest-delete" "$CALLS"; then
+  pass "a missing service-role key prints the table, the retry filter, and sends no DELETE"
+else fail "missing key retry: rc=$RC out=$OUT calls=$(cat "$CALLS")"; fi
 
 CURL_ANON_READ='[{"media_id":"someone-else"}]' run local verify-rls.sh
 if [ "$RC" -ne 0 ] && grep -q "LEAK" <<<"$OUT" && ! grep -q "RLS looks correct." <<<"$OUT"; then
