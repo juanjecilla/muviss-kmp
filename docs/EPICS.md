@@ -726,3 +726,11 @@ From one grilling session. Spec: `docs/proposals/discover-lineup.md`; **ADR 0040
 - **EPIC 57 (#1135) — Criterion Collection.** Set generated from Wikidata spine numbers, plus a Criterion Channel shelf. After 54.
 
 **Follow-ups:** "On my services" (#1136), Snooze cards through `summary(id)` (#1137), a people shelf (#1138), studio and network pages (#1139), Supabase-hosted Lineup (#1140).
+
+## EPIC 58 — Android performance benchmarks — issue #2033 (added 2026-12-30)
+
+Macrobenchmarks on a physical device, tracked in Bencher, field data from Play Vitals. **ADR 0044**; guide `docs/BENCHMARKING.md`. Supersedes #30. Not built.
+
+- Tasks: module rename + semantic selectors (#2034), seed fixture (#2035), `ReportDrawnWhen` + `traceSection` (#2036), startup (#2037), Library scroll (#2038), Search (#2039), Detail (#2040), Triage swipe (#2041), Progress (#2042), local script + BMF converter (#2043), weekly Test Lab workflow (#2044), Bencher project + thresholds (#2045), Vitals (#2046), docs + ADR (#2047).
+- **Follow-on:** iOS performance metrics (#2048), after the tracing helper and fixture.
+- Owner-only steps: Test Lab project, Bencher project, CI secrets (#2044, #2045).

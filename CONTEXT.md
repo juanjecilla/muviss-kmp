@@ -259,6 +259,12 @@ _Avoid_: recommendation (it implies a model that learned the user; this is the u
 What the user has said they like, written down once so a Pick Session can ask less: liked genres, formats, streaming services, languages and who they usually watch with. Authored by the user and editable at any time, never inferred from what they watch. What they do not want is not in it: that is a Muted Genre, and a genre is liked or muted, never both; when both are recorded (a like from another device or a backup), the Muted Genre wins until it is unmuted. Belongs to the account like the rest of the user's data (synced and exported).
 _Avoid_: preferences, settings (those are per-device switches); taste, interests; algorithm; disliked genres (that is a Muted Genre).
 
+### Performance
+
+**Benchmark Journey**:
+One scripted walk through the app on a seeded library that a macrobenchmark measures: startup, a scroll, a navigation round trip, a traced code path. Developer-facing; users never see one. The profile generator walks the same journeys, so the profile covers what is measured.
+_Avoid_: test (it asserts nothing), scenario, benchmark (that is the class that measures a journey).
+
 ### Release train
 
 **Stage**:
