@@ -61,14 +61,18 @@ object SupportedLocales {
      * The region a BCP-47 tag names, upper-cased: `es-ES` gives `ES`, `zh-Hant-TW` gives `TW`. Null when the tag has
      * no two-letter region subtag (`es`, `en-419`) or is missing, so a caller decides the fallback itself (#1298).
      * The scan stops at the first singleton subtag (`u`, `x`, `t`…): what follows an extension or private-use
-     * marker is not a region, so `en-x-es` and `en-u-rg-eszzzz` name none.
+     * marker is not a region, so `en-x-es` and `en-u-rg-eszzzz` name none. A tag that opens with a singleton
+     * (`x-es`) is private-use only: it has no language subtag to skip, so it names no region either.
      */
-    fun regionOf(languageTag: String?): String? = languageTag
-        ?.split('-', '_')
-        ?.drop(1)
-        ?.takeWhile { it.length > 1 }
-        ?.firstOrNull { it.length == 2 && it.all(Char::isLetter) }
-        ?.uppercase()
+    fun regionOf(languageTag: String?): String? {
+        val subtags = languageTag?.split('-', '_') ?: return null
+        if (subtags.first().length == 1) return null
+        return subtags
+            .drop(1)
+            .takeWhile { it.length > 1 }
+            .firstOrNull { it.length == 2 && it.all(Char::isLetter) }
+            ?.uppercase()
+    }
 
     val regions: List<SupportedRegion> = listOf(
         SupportedRegion("US", "United States"),
