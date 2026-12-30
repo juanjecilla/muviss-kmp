@@ -334,7 +334,8 @@ private fun LoadingSkeletonGrid() {
 @Composable
 private fun GenreSection(title: String, genres: List<Genre>, loading: Boolean, onServices: (() -> Unit)? = null, onClick: (Genre) -> Unit) {
     when {
-        genres.isNotEmpty() -> GenreChipRow(title, genres, onServices, onClick)
+        // The services chip does not depend on the genre list, so it stays when the list is empty and the browse is offered.
+        genres.isNotEmpty() || (onServices != null && !loading) -> GenreChipRow(title, genres, onServices, onClick)
 
         loading -> Column {
             Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(bottom = MuvissSpacing.s))
@@ -540,7 +541,7 @@ private fun TriageEntryCard(onOpenTriage: () -> Unit) {
 
 @Composable
 private fun GenreChipRow(title: String, genres: List<Genre>, onServices: (() -> Unit)?, onClick: (Genre) -> Unit) {
-    if (genres.isEmpty()) return
+    if (genres.isEmpty() && onServices == null) return
     Column {
         Text(
             title,
