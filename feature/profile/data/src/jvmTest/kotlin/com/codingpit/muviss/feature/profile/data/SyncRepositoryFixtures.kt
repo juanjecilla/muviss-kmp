@@ -45,6 +45,10 @@ internal class FakeFeatureFlags(automaticSync: Boolean = false) : FeatureFlags {
     override suspend fun setCompletionPromptEnabled(enabled: Boolean) = Unit
     override val countSpecialsTowardProgress: Flow<Boolean> = flowOf(false)
     override suspend fun setCountSpecialsTowardProgress(enabled: Boolean) = Unit
+    override val showSpecialsLeft: Flow<Boolean> = flowOf(true)
+    override val specialsLeftInAssistant: Flow<Boolean> = flowOf(false)
+    override suspend fun setShowSpecialsLeft(enabled: Boolean) = Unit
+    override suspend fun setSpecialsLeftInAssistant(enabled: Boolean) = Unit
 }
 
 /** A coordinator that watches nothing (no dirty rows, never enabled), for tests that are not about it. */

@@ -7,6 +7,8 @@ import com.codingpit.muviss.core.designsystem.component.TmdbKeyProblem
 import com.codingpit.muviss.core.testing.FakeFeatureFlags
 import com.codingpit.muviss.feature.settings.api.SaveTmdbKeyResult
 import com.codingpit.muviss.feature.settings.api.TasteChoices
+import com.codingpit.muviss.feature.settings.api.TasteItem
+import com.codingpit.muviss.feature.settings.api.TasteKind
 import com.codingpit.muviss.feature.settings.api.TmdbDataSource
 import com.codingpit.muviss.models.MediaId
 import com.codingpit.muviss.models.MediaSummary
@@ -64,6 +66,17 @@ class OnboardingViewModelTest {
     }
 
     @Test
+    fun the_taste_page_offers_the_services_of_the_device_region_not_the_US_list() {
+        settings.serviceRegion = "ES"
+        val ids = viewModel().state.value.services.map { it.value }
+
+        assertEquals(TasteChoices.servicesFor("ES").map { it.value }, ids)
+        // Amazon is 119 in Spain and 9 is not listed there (#1298).
+        assertTrue("119" in ids)
+        assertFalse("9" in ids)
+    }
+
+    @Test
     fun the_taste_page_shows_what_is_already_liked_and_writes_each_tap_straight_away() = runTest {
         val vm = viewModel()
         val movies = TasteChoices.formats.first()
@@ -79,6 +92,73 @@ class OnboardingViewModelTest {
         assertEquals(listOf(netflix to true, netflix to false), taste.writes)
         assertFalse(netflix.id in vm.state.value.likedTaste)
         assertTrue(movies.id in vm.state.value.likedTaste)
+    }
+
+    @Test
+    fun a_saved_legacy_id_the_region_lists_under_another_id_reads_through_that_chip() = runTest {
+        // Paramount+ was saved as 531 before the US list moved it to 2303 (#1285). It is the same service, so the
+        // 2303 chip reads as liked and is not offered a second time.
+        val legacy = TasteItem(TasteKind.SERVICE, "531", "Paramount+")
+        taste.liked.value = listOf(legacy)
+        val vm = viewModel()
+
+        assertEquals(setOf("SERVICE:531", "SERVICE:2303"), vm.state.value.likedTaste)
+        assertTrue(vm.state.value.savedServices.isEmpty())
+        assertFalse(TasteChoices.services.any { it.id == legacy.id }, "the fixed list is unchanged by a saved choice")
+
+        val chip = vm.state.value.services.single { it.id == "SERVICE:2303" }
+        vm.onTasteToggled(chip, liked = false)
+        assertEquals(listOf(legacy to false), taste.writes, "unliking the chip clears the saved legacy row")
+    }
+
+    @Test
+    fun a_saved_service_no_region_list_covers_is_offered_after_the_list_and_can_be_unliked() = runTest {
+        val movistar = TasteItem(TasteKind.SERVICE, "2241", "Movistar Plus+")
+        taste.liked.value = listOf(movistar)
+        val vm = viewModel()
+
+        assertEquals(listOf(movistar), vm.state.value.savedServices)
+        assertTrue(movistar.id in vm.state.value.likedTaste)
+
+        vm.onTasteToggled(movistar, liked = false)
+        assertEquals(listOf(movistar to false), taste.writes)
+    }
+
+    @Test
+    fun a_saved_service_with_a_zero_padded_id_keeps_its_own_chip_selected_and_unlikes_that_row() = runTest {
+        // A restored row keeps its stored value ("02241"). The expanded region ids alone would leave the chip for
+        // that stored id unselected, so the stored id must read as liked too.
+        val padded = TasteItem(TasteKind.SERVICE, "02241", "Movistar Plus+")
+        taste.liked.value = listOf(padded)
+        val vm = viewModel()
+
+        assertTrue(padded.id in vm.state.value.likedTaste, "the stored id reads as liked")
+        assertTrue("SERVICE:2241" in vm.state.value.likedTaste, "and so does the normalised region id")
+        assertEquals(listOf(padded), vm.state.value.savedServices)
+
+        vm.onTasteToggled(padded, liked = false)
+        assertEquals(listOf(padded to false), taste.writes, "unliking the selected chip clears the stored row")
+    }
+
+    @Test
+    fun a_german_first_run_offers_the_german_list_and_a_saved_us_paramount_reads_through_the_german_chip() = runTest {
+        settings.serviceRegion = "DE"
+        val usParamount = TasteItem(TasteKind.SERVICE, "2303", "Paramount+")
+        taste.liked.value = listOf(usParamount)
+        val vm = viewModel()
+
+        assertEquals(TasteChoices.servicesFor("DE").map { it.id }, vm.state.value.services.map { it.id })
+        assertTrue(vm.state.value.savedServices.isEmpty(), "531 is the German chip for the same service")
+        assertTrue("SERVICE:531" in vm.state.value.likedTaste)
+    }
+
+    @Test
+    fun a_saved_service_in_the_fixed_list_is_not_offered_twice() = runTest {
+        taste.liked.value = listOf(TasteChoices.services.first())
+        val vm = viewModel()
+
+        assertTrue(vm.state.value.savedServices.isEmpty())
+        assertEquals(setOf(TasteChoices.services.first().id), vm.state.value.likedTaste)
     }
 
     @Test
@@ -153,6 +233,19 @@ class OnboardingViewModelTest {
         assertEquals(listOf(drama to true, film to true), taste.writes, "no catalogue is needed: the chips write straight away")
         assertEquals("GENRE:tv:18", drama.id)
         assertTrue(drama.id in vm.state.value.likedTaste)
+    }
+
+    @Test
+    fun a_service_saved_under_another_regions_id_reads_as_liked_and_unlikes_that_row() = runTest {
+        val amazonUs = TasteItem(TasteKind.SERVICE, "9", "Amazon Prime Video")
+        taste.liked.value = listOf(amazonUs)
+        val vm = viewModel()
+        val amazonEs = TasteChoices.servicesFor("ES").first { it.value == "119" }
+
+        assertTrue(amazonEs.id in vm.state.value.likedTaste, "the chip for the same service reads as liked")
+        vm.onTasteToggled(amazonEs, liked = false)
+
+        assertEquals(listOf(amazonUs to false), taste.writes, "the saved row is the one cleared, not a row for the chip's own id")
     }
 
     @Test

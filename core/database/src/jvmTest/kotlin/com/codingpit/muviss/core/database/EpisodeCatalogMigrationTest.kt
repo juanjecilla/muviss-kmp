@@ -29,7 +29,7 @@ class EpisodeCatalogMigrationTest {
         return driver to MuvissDatabase(driver)
     }
 
-    private suspend fun tick(database: MuvissDatabase, episode: String, at: Long) {
+    private suspend fun tick(driver: JdbcSqliteDriver, database: MuvissDatabase, episode: String, at: Long) {
         database.episodeProgressQueries.upsert(
             episodeId = episode,
             mediaId = "tmdb:tv:1399",
@@ -42,14 +42,12 @@ class EpisodeCatalogMigrationTest {
         // episodePlay's key became the derived `episodeId@watchedAtEpochMs`
         // when it joined the sync change-log (ADR 0013), and its deletes went
         // soft with it.
-        database.episodePlayQueries.upsert(
-            id = "$episode@$at",
-            episodeId = episode,
-            mediaId = "tmdb:tv:1399",
-            watchedAtEpochMs = at,
-            updatedAtEpochMs = at,
-            isDirty = false,
-            deleted = false,
+        // Raw SQL, because the generated upsert writes `rewatch`, which a v8 database does not have (37.sqm).
+        driver.execute(
+            identifier = null,
+            sql = "INSERT INTO episodePlay(id, episodeId, mediaId, watchedAtEpochMs, updatedAtEpochMs, isDirty, deleted) " +
+                "VALUES ('$episode@$at', '$episode', 'tmdb:tv:1399', $at, $at, 0, 0)",
+            parameters = 0,
         )
     }
 
@@ -70,8 +68,8 @@ class EpisodeCatalogMigrationTest {
         val (driver, database) = v8Driver()
 
         runBlocking {
-            tick(database, "tmdb:tv:1399/1/1", at = 1_000)
-            tick(database, "tmdb:tv:1399/1/2", at = 2_000)
+            tick(driver, database, "tmdb:tv:1399/1/1", at = 1_000)
+            tick(driver, database, "tmdb:tv:1399/1/2", at = 2_000)
         }
         migrate(driver)
 
@@ -88,8 +86,8 @@ class EpisodeCatalogMigrationTest {
         val (driver, database) = v8Driver()
 
         runBlocking {
-            tick(database, "tmdb:tv:1399/1/1", at = 1_000)
-            tick(database, "tmdb:tv:1399/1/2", at = 2_000)
+            tick(driver, database, "tmdb:tv:1399/1/1", at = 1_000)
+            tick(driver, database, "tmdb:tv:1399/1/2", at = 2_000)
         }
         migrate(driver)
 

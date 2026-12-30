@@ -13,7 +13,9 @@ import com.codingpit.muviss.feature.onboarding.api.OnboardingApi
 import com.codingpit.muviss.feature.settings.api.NotificationsChange
 import com.codingpit.muviss.feature.settings.api.SaveTmdbKeyResult
 import com.codingpit.muviss.feature.settings.api.SettingsApi
+import com.codingpit.muviss.feature.settings.api.TasteChoices
 import com.codingpit.muviss.feature.settings.api.TasteItem
+import com.codingpit.muviss.feature.settings.api.TasteKind
 import com.codingpit.muviss.feature.settings.api.TasteProfileApi
 import com.codingpit.muviss.feature.settings.api.TmdbDataSource
 import com.codingpit.muviss.feature.settings.api.TmdbKeyApi
@@ -79,8 +81,15 @@ data class OnboardingUiState(
     val genrePosters: Map<MutedGenreChoice, List<String>> = emptyMap(),
     /** [TasteItem.id]s the person currently likes; the Taste page's chips read it. */
     val likedTaste: Set<String> = emptySet(),
+    /**
+     * Liked services the device region's list does not offer (#1285): a choice saved under an id another region uses,
+     * such as Paramount+ as `531`. The Taste page adds them after the list, so the person can see and unlike them.
+     */
+    val savedServices: List<TasteItem> = emptyList(),
     /** [TasteItem.id]s whose write is still in flight; their chips are disabled until it lands, so a second tap cannot race it. */
     val tastePending: Set<String> = emptySet(),
+    /** The services the Taste page offers: the device region's list (#1298), fixed at construction. */
+    val services: List<TasteItem> = emptyList(),
 ) {
     val page: OnboardingPage? get() = pages.getOrNull(index)
     val isFirst: Boolean get() = index == 0
@@ -104,8 +113,11 @@ class OnboardingViewModel(
     private val canBackUp: Boolean = platformCanBackUp,
 ) : ViewModel() {
 
-    private val _state = MutableStateFlow(OnboardingUiState())
+    private val _state = MutableStateFlow(OnboardingUiState(services = TasteChoices.servicesFor(settings.deviceServiceRegion())))
     val state: StateFlow<OnboardingUiState> = _state.asStateFlow()
+
+    /** What the person has saved, as stored: an unlike removes the saved row, which may be another region's id for the same service. */
+    private var savedTaste: List<TasteItem> = emptyList()
 
     /**
      * Every write this page starts, so [finish] can wait for them. Leaving cancels the view model's scope,
@@ -138,7 +150,13 @@ class OnboardingViewModel(
             }
             .launchInReporting(viewModelScope)
         tasteProfile.observe()
-            .onEach { items -> _state.update { it.copy(likedTaste = items.mapTo(linkedSetOf()) { item -> item.id }) } }
+            .onEach { items ->
+                savedTaste = items
+                // A saved service the device region's list already covers (by id or as the same service, #1297) reads
+                // through that chip; only the rest is offered after the list, so a legacy choice stays visible (#1285).
+                val saved = items.filter { it.kind == TasteKind.SERVICE && _state.value.services.none { offered -> sameService(it, offered) } }
+                _state.update { it.copy(likedTaste = likedIds(items), savedServices = saved) }
+            }
             .launchInReporting(viewModelScope)
         loadGenrePosters()
     }
@@ -154,11 +172,36 @@ class OnboardingViewModel(
         _state.update { it.copy(tastePending = it.tastePending + item.id) }
         write {
             try {
-                tasteProfile.setLiked(item, liked)
+                if (liked) tasteProfile.setLiked(item, true) else savedFor(item).forEach { tasteProfile.setLiked(it, false) }
             } finally {
                 _state.update { it.copy(tastePending = it.tastePending - item.id) }
             }
         }
+    }
+
+    /**
+     * The chips that read as liked. A saved service also likes every region's id for the same service (#1297), so
+     * the chip the person sees in their own region is selected when they saved it from another. The stored id
+     * itself stays in the set too: a row saved as "02241" keeps its own "SERVICE:02241" chip selected, not only
+     * the normalised "SERVICE:2241" that the region ids expand to.
+     */
+    private fun likedIds(items: List<TasteItem>): Set<String> = items.flatMapTo(linkedSetOf()) { saved ->
+        val id = saved.value.toIntOrNull()
+        if (saved.kind == TasteKind.SERVICE && id != null) {
+            TasteChoices.sameService(id).mapTo(linkedSetOf(saved.id)) { "${TasteKind.SERVICE.name}:$it" }
+        } else {
+            setOf(saved.id)
+        }
+    }
+
+    /** The saved rows an unlike of [item] clears: for a service, every saved id that is the same service. */
+    private fun savedFor(item: TasteItem): List<TasteItem> = if (item.kind == TasteKind.SERVICE) savedTaste.filter { sameService(it, item) } else listOf(item)
+
+    private fun sameService(a: TasteItem, b: TasteItem): Boolean {
+        if (a.kind != TasteKind.SERVICE || b.kind != TasteKind.SERVICE) return false
+        val x = a.value.toIntOrNull() ?: return a.value == b.value
+        val y = b.value.toIntOrNull() ?: return false
+        return y in TasteChoices.sameService(x)
     }
 
     private fun write(block: suspend CoroutineScope.() -> Unit): Job {
