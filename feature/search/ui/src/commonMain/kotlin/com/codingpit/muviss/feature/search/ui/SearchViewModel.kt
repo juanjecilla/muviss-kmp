@@ -228,6 +228,12 @@ class SearchViewModel(
      */
     private var online = false
 
+    /**
+     * "On my services" is offered: the person has services, the device is online, and the first muting has arrived. The
+     * chip and a browse wait for the muting, so a browse is never started on the default, unmuted configuration.
+     */
+    private fun servicesOffered(): Boolean = services.isNotEmpty() && online && mutingKnown
+
     /** The shelf's request in flight; a newer one cancels it, so a late answer never replaces a newer shelf. */
     private var shelfJob: Job? = null
 
@@ -248,8 +254,8 @@ class SearchViewModel(
             .onEach { next ->
                 val changed = muting.effective != next.effective || muting.forSearch != next.forSearch
                 muting = next
-                _state.update { it.copy(showMuted = next.showMuted, hasMuted = next.hasMuted) }
                 mutingKnown = true
+                _state.update { it.copy(showMuted = next.showMuted, hasMuted = next.hasMuted, servicesAvailable = servicesOffered()) }
                 if (firstMuting) {
                     loadDiscover()
                     reloadServiceShelf()
@@ -267,7 +273,7 @@ class SearchViewModel(
             .onEach { ids ->
                 services = ids
                 // The shelf was filtered by the old services: clear it rather than show those titles while the new one loads.
-                _state.update { it.copy(servicesAvailable = ids.isNotEmpty() && online, serviceShelf = emptyList()) }
+                _state.update { it.copy(servicesAvailable = servicesOffered(), serviceShelf = emptyList()) }
                 // A browse open on the old services restarts on the new ones, from its first page; no services left means no browse.
                 val browsing = _state.value
                 if (browsing.mode == SearchMode.SERVICE_BROWSE) {
@@ -322,8 +328,10 @@ class SearchViewModel(
             .distinctUntilChanged()
             .onEach { isOnline ->
                 online = isOnline
-                _state.update { it.copy(servicesAvailable = services.isNotEmpty() && isOnline) }
+                _state.update { it.copy(servicesAvailable = servicesOffered()) }
                 reloadServiceShelf()
+                // An open browse was left as it was while offline. It loads again now, on the current muting.
+                if (isOnline && _state.value.mode == SearchMode.SERVICE_BROWSE) reload()
             }
             .launchInReporting(viewModelScope)
         // A failure shown while offline retries itself when the connection
@@ -409,7 +417,16 @@ class SearchViewModel(
     /** "On my services" for one [type] (#1136): switches to [SearchMode.SERVICE_BROWSE] and loads its first page. */
     fun selectServices(type: MediaType) {
         val ids = services
-        if (ids.isEmpty() || !online) return
+        if (!online && _state.value.mode == SearchMode.SERVICE_BROWSE) {
+            // Offline, an open browse keeps its titles, but titles the current muting hides must leave it. A pending request
+            // is cancelled: its answer would use the muting it started with. Reconnection loads the browse again.
+            val muted = muting.effective.without(type, null)
+            loadJob?.cancel()
+            restartPaging()
+            _state.update { it.copy(loading = false, genreResults = it.genreResults.filterNot(muted::hides)) }
+            return
+        }
+        if (ids.isEmpty() || !online || !mutingKnown) return
         loadJob?.cancel()
         restartPaging()
         loadJob = viewModelScope.launchReporting {
@@ -480,6 +497,8 @@ class SearchViewModel(
                 genrePage = 1,
                 genreTotalPages = 1,
                 error = null,
+                // The browse just cancelled was the one that set loading; nothing else is loading the browse's grid.
+                loading = false,
             )
         }
         reloadDiscoverIfStale()

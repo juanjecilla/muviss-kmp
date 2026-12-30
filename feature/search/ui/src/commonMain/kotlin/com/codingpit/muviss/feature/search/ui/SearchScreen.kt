@@ -99,6 +99,7 @@ import com.codingpit.muviss.feature.search.ui.generated.resources.search_clear
 import com.codingpit.muviss.feature.search.ui.generated.resources.search_empty_body
 import com.codingpit.muviss.feature.search.ui.generated.resources.search_empty_title
 import com.codingpit.muviss.feature.search.ui.generated.resources.search_placeholder
+import com.codingpit.muviss.feature.search.ui.generated.resources.services_empty_body
 import com.codingpit.muviss.feature.search.ui.generated.resources.show_muted
 import com.codingpit.muviss.feature.search.ui.generated.resources.triage_entry_body
 import com.codingpit.muviss.feature.search.ui.generated.resources.triage_entry_title
@@ -616,7 +617,7 @@ private fun GenreResults(
             EmptyState(
                 icon = MuvissIcons.SearchOff,
                 title = stringResource(Res.string.genre_empty_title),
-                body = stringResource(Res.string.genre_empty_body),
+                body = stringResource(if (state.mode == SearchMode.SERVICE_BROWSE) Res.string.services_empty_body else Res.string.genre_empty_body),
             )
         } else {
             PagedResultsGrid(state.genreResults, state.loadingMore, onLoadMore, onOpenDetail)

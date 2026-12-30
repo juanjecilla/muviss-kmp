@@ -20,6 +20,7 @@ import com.codingpit.muviss.models.MediaSummary
 import com.codingpit.muviss.models.MediaType
 import com.codingpit.muviss.models.MutedGenres
 import com.codingpit.muviss.models.PagedResult
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
@@ -308,6 +309,106 @@ class SearchServicesTest {
         assertEquals(listOf(movie, show), vm.state.value.serviceShelf)
         assertTrue(repo.requests.isNotEmpty())
         assertTrue(repo.requests.all { it.third == if (it.first == MediaType.MOVIE) setOf(action.id) else emptySet() })
+    }
+
+    /** Removing every service while the browse's first page is still pending clears its loading, not only its results. */
+    @Test
+    fun removing_every_service_during_a_pending_first_page_clears_its_loading() = runTest {
+        val taste = MutableStateFlow(listOf(netflix))
+        var browsing = false
+        val never = CompletableDeferred<Unit>()
+        val repo = object : SearchRepository by FakeRepo() {
+            override suspend fun discoverOnServices(type: MediaType, page: Int, services: Set<Int>, excludedGenreIds: Set<String>): Result<PagedResult<MediaSummary>> {
+                if (browsing) never.await()
+                return Result.success(PagedResult(listOf(movie), page = page, totalPages = page))
+            }
+        }
+        val vm = viewModel(repo, tasteItems = emptyList(), taste = taste)
+        advanceUntilIdle()
+        browsing = true
+        vm.selectServices(MediaType.MOVIE)
+        advanceUntilIdle()
+        assertTrue(vm.state.value.loading, "the browse's first page is pending")
+
+        taste.value = emptyList()
+        advanceUntilIdle()
+
+        assertEquals(SearchMode.DISCOVER, vm.state.value.mode)
+        assertFalse(vm.state.value.loading, "the cancelled browse must not leave the skeleton up")
+    }
+
+    /** Services that arrive before the first muting show no chip and start no browse until the muting is known. */
+    @Test
+    fun services_wait_for_the_first_muting_before_the_chip_or_a_browse() = runTest {
+        val repo = ServicesRepo(FakeRepo(), { _, _, _ -> listOf(movie) })
+        val muting = LateMuting(MutedGenres())
+        val vm = SearchViewModel(
+            SearchMediaUseCase(repo),
+            DiscoverMediaUseCase(repo),
+            RecommendationsUseCase(repo),
+            FakeSearchCollectionApi(emptyList<CollectionSummary>()),
+            FakeTriageApi(),
+            muting,
+            DiscoverFeed(repo, NoDiscoverCache, FakeClock(epochMs = 0L)),
+            ConnectivityMonitor.AlwaysOnline,
+            flowOf(false),
+            flowOf(listOf(netflix)),
+        )
+        advanceUntilIdle()
+        assertFalse(vm.state.value.servicesAvailable, "no chip before the first muting")
+
+        vm.selectServices(MediaType.MOVIE)
+        advanceUntilIdle()
+        assertTrue(repo.requests.isEmpty(), "no browse before the first muting")
+        assertEquals(SearchMode.DISCOVER, vm.state.value.mode)
+
+        muting.release()
+        advanceUntilIdle()
+        assertTrue(vm.state.value.servicesAvailable, "the chip appears once the muting is known")
+    }
+
+    /** Offline, a muting change leaves its hidden titles out of an open browse; reconnection loads it again on that muting. */
+    @Test
+    fun a_muting_change_while_offline_takes_its_titles_out_of_an_open_browse_and_reloads_on_reconnection() = runTest {
+        val actionMovie = MediaSummary(MediaId.tmdbMovie("5"), "Action on Netflix", genreIds = listOf(action.id))
+        val repo = ServicesRepo(FakeRepo(), { _, _, excluded -> if (action.id in excluded) listOf(movie) else listOf(movie, actionMovie) })
+        val connectivity = FakeConnectivity(initial = true)
+        val muting = FakeMutingApi()
+        val vm = SearchViewModel(
+            SearchMediaUseCase(repo),
+            DiscoverMediaUseCase(repo),
+            RecommendationsUseCase(repo),
+            FakeSearchCollectionApi(emptyList<CollectionSummary>()),
+            FakeTriageApi(),
+            muting,
+            DiscoverFeed(repo, NoDiscoverCache, FakeClock(epochMs = 0L)),
+            connectivity,
+            flowOf(false),
+            flowOf(listOf(netflix)),
+        )
+        advanceUntilIdle()
+        vm.selectServices(MediaType.MOVIE)
+        advanceUntilIdle()
+        assertEquals(listOf(movie, actionMovie), vm.state.value.genreResults)
+
+        connectivity.online.value = false
+        advanceUntilIdle()
+        muting.configured.value = MutedGenres(setOf(GenreKey(MediaType.MOVIE, action.id)))
+        advanceUntilIdle()
+
+        assertEquals(SearchMode.SERVICE_BROWSE, vm.state.value.mode)
+        assertEquals(listOf(movie), vm.state.value.genreResults, "the newly muted title leaves the open browse while offline")
+        assertFalse(vm.state.value.loading)
+        val requestsOffline = repo.requests.size
+
+        connectivity.online.value = true
+        advanceUntilIdle()
+
+        assertTrue(
+            repo.requests.drop(requestsOffline).any { it.first == MediaType.MOVIE && it.third == setOf(action.id) },
+            "reconnection reloads the browse with the current muting",
+        )
+        assertEquals(listOf(movie), vm.state.value.genreResults)
     }
 
     /** A settings api whose muting arrives only when the test releases it. */
