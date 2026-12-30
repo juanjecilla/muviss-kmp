@@ -236,6 +236,15 @@ class DiscoverOfflineViewModelTest {
         gate.complete(Unit)
         advanceUntilIdle()
 
+        // The movie request ran first and was held; the TV request is the one recorded after the held requests. The fake
+        // answers the same whatever it excludes, so the exclusions are what proves the unmuted genre was sent.
+        val tvAfterHeld = repo.discoverExcluded.drop(heldRequests).filter { it.first == MediaType.TV }
+        assertTrue(tvAfterHeld.isNotEmpty(), "the refresh went on to ask TMDB for TV once the gate opened")
+        assertFalse(
+            tvAfterHeld.last().second.contains(talk.id),
+            "the TV request after the cancel no longer excludes the genre that was unmuted",
+        )
+
         assertEquals(listOf(talkShow, drama), vm.state.value.popularTv, "the next reload refreshed, so the unmuted talk show is back")
     }
 

@@ -51,6 +51,8 @@ class TickAddingToLibraryUseCase(
      * and writes nothing (#1183), so the caller can say why nothing happened.
      */
     suspend operator fun invoke(mediaId: MediaId, details: MediaDetails?, tick: LibraryTick): LibraryTickResult? {
+        // The details must be the title being ticked: adding or ticking another title's ids would write the wrong show.
+        require(details == null || details.summary.id == mediaId) { "the details are for ${details?.summary?.id}, not $mediaId" }
         // Before the first suspension: Delete all data may finish during the tick, and the catalog displayed now must not
         // be written back after it (see EpisodeCatalogCache.publish).
         val publication = catalog.publishRequest()
