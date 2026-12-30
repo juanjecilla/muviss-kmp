@@ -61,8 +61,9 @@ internal class OwnServicesCandidates(
         val candidates = inner.gather(criteria, context)
         if (!criteria.onlyMyServices || candidates.isEmpty()) return candidates
         val regionCode = region()
-        // Online, a like saved in another region is resolved to this region's id (serviceIdsIn); offline the saved ids stand.
-        val saved = if (context.online) serviceIdsIn(taste(), metadata(), regionCode) else serviceIds(taste())
+        // Online, a like saved in another region is resolved to this region's id (serviceIdsIn) and also widened to its
+        // same-service group (serviceIds, #1297); offline the static widening alone stands.
+        val saved = if (context.online) serviceIdsIn(taste(), metadata(), regionCode) + serviceIds(taste()) else serviceIds(taste())
         val services = saved.mapTo(hashSetOf()) { it.toString() }
         if (services.isEmpty()) return candidates
         val ids = candidates.mapTo(linkedSetOf()) { it.id }

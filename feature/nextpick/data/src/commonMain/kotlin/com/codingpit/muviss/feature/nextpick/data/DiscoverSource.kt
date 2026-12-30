@@ -55,7 +55,8 @@ internal class DiscoverSource(
         val muted = effectiveMuting(criteria, muting.current())
         // One read per pick: a region change while the catalogues load must not split the ids from the watch region.
         val pickRegion = region()
-        val services = if (criteria.onlyMyServices) serviceIdsIn(taste(), metadata, pickRegion) else emptySet()
+        // The region's resolved ids plus the static same-service widening (#1297), as the two mechanisms are both kept.
+        val services = if (criteria.onlyMyServices) serviceIdsIn(taste(), metadata, pickRegion) + serviceIds(taste()) else emptySet()
         return types.flatMap { type ->
             val page = try {
                 metadata.discoverFiltered(type, page = 1, filters = filtersFor(criteria, type, muted, services, pickRegion))

@@ -34,6 +34,14 @@ class TasteSignalsTest {
     }
 
     @Test
+    fun a_saved_service_also_matches_the_id_it_has_in_other_regions() = runTest {
+        // Amazon is 9 in the US and 119 in Spain; Paramount+ is 531 in Europe and 2303 in the US (#1297).
+        assertEquals(setOf(9, 119), serviceIds(FakeTasteProfile(listOf(TasteItem(TasteKind.SERVICE, "9", "Amazon Prime Video")))))
+        assertEquals(setOf(531, 2303), serviceIds(FakeTasteProfile(listOf(TasteItem(TasteKind.SERVICE, "2303", "Paramount+")))))
+        assertEquals(setOf(8), serviceIds(FakeTasteProfile(listOf(netflix))))
+    }
+
+    @Test
     fun a_service_liked_in_another_region_resolves_to_this_regions_id_by_name() = runTest {
         // Liked as 119 in Spain; the United States lists the same service as 9.
         val us = RegionCatalogs(mapOf("US" to listOf(listed(9, "Amazon Prime Video"), listed(8, "Netflix"))))

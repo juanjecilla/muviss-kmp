@@ -384,8 +384,8 @@ private fun PageContent(
             val tvGenres = TasteChoices.tvGenres.associateWith { genreName(it) }
             TasteGroup(Res.string.onboarding_taste_movie_genres, TasteChoices.movieGenres, state, onTasteToggled) { movieGenres.getValue(it) }
             TasteGroup(Res.string.onboarding_taste_tv_genres, TasteChoices.tvGenres, state, onTasteToggled) { tvGenres.getValue(it) }
-            // Saved-only services follow the fixed list, so a choice stored under another region's id stays visible (#1285).
-            TasteGroup(Res.string.onboarding_taste_services, TasteChoices.services + state.savedServices, state, onTasteToggled) { it.label }
+            // The device region's list, then any saved service that list does not offer (#1285), so a legacy choice stays visible.
+            TasteGroup(Res.string.onboarding_taste_services, state.services + state.savedServices, state, onTasteToggled) { it.label }
             TasteGroup(Res.string.onboarding_taste_company, companies.keys.toList(), state, onTasteToggled) { companies.getValue(it) }
             Spacer(Modifier.height(MuvissSpacing.s))
             PageText(stringResource(Res.string.onboarding_taste_more))
