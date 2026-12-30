@@ -21,9 +21,10 @@
 # one, so a pair that already has one is refused with 409 and reported as a failed
 # write. Nothing is upserted, and cleanup deletes only this run's marker rows.
 #
-# The tables with one row per account (display_preferences, muted_genre_choice) are
-# checked against the row the device user already has, and nothing is written to them
-# on a hosted project: see one_row_per_account below.
+# The tables that take no probe row on a hosted project (display_preferences,
+# muted_genre_choice, muted_genre) are checked against the rows the device user already
+# has, and nothing is written to them there: see hosted_read_only below. Their probe rows
+# on the local stack are removed with the service role, since the app may not DELETE them.
 #
 # Since EPIC 32 (migration 20261126000100) anon holds no table privilege at all,
 # so the expected anon read answer is a 401 with PostgREST code 42501
@@ -67,12 +68,15 @@ TABLES="collection_entry episode_progress media_list list_entry triage_decision 
 triage_snooze taste_profile cowatch_link cowatch_pool_entry muted_genre
 display_preferences muted_genre_choice"
 
-# One row per account, so a probe row would take the place of the person's own, and
-# the app could pull it before it is deleted: a muted_genre_choice marker is kept for
-# good once a device has it. These are checked against the row the account already
-# has, and a probe row is written only for the local stack's throwaway account.
-one_row_per_account() {
-  case $1 in display_preferences|muted_genre_choice) return 0 ;; *) return 1 ;; esac
+# A probe row would be wrong on a person's own account. display_preferences and
+# muted_genre_choice hold one row per account, so a probe would take the place of the
+# person's own, and the app could pull it before it is deleted: a muted_genre_choice
+# marker is kept for good once a device has it. muted_genre probes would be tombstones
+# the app pulls and applies (a genre the person never chose). These are checked against
+# the rows the account already has, and a probe row is written only for the local
+# stack's throwaway account.
+hosted_read_only() {
+  case $1 in display_preferences|muted_genre_choice|muted_genre) return 0 ;; *) return 1 ;; esac
 }
 
 # The column that selects a table's probe row. Every probe row carries $MARK in it.
@@ -151,12 +155,12 @@ anon_read() {
 
 echo "=== per table: anon read (expect: [] or no privilege), owner read (expect: its probe row) ==="
 for t in $TABLES; do
-  if one_row_per_account "$t" && ! local_target; then
+  if hosted_read_only "$t" && ! local_target; then
     anon_read "$t"
     if ! http_call "$REST/$t?select=user_id" -H "apikey: $ANON" -H "Authorization: Bearer $TOKEN"; then
       printf '%-18s <-- the owner read failed (HTTP %s), so this table is not verified\n' "$t" "$HTTP_CODE"; fail=1
     elif [ "$HTTP_BODY" = "[]" ]; then
-      printf '%-18s <-- the account has no row here, so the anon result above proves nothing: change a display setting and the muted genres on the device, sync, and run again\n' "$t"; fail=1
+      printf '%-18s <-- the account has no row here, so the anon result above proves nothing: change a display setting, mute or unmute a genre on the device, sync, and run again\n' "$t"; fail=1
     else
       printf '%-18s owner sees its own row (nothing written)\n' "$t"
     fi

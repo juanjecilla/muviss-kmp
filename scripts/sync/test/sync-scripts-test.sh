@@ -76,6 +76,10 @@ elif [[ "$args" == *"/rest/v1/entitlement"* && "$args" == *"Bearer svc-key"* ]];
 elif [[ "$args" == *"count=exact"* ]]; then
   route=rest-count; code=${CURL_COUNT:-200}; body=''
   [ -n "$headers" ] && printf 'Content-Range: 0-0/%s\r\n' "${CURL_COUNT_TOTAL:-7}" > "$headers"
+# A DELETE holds the grants the migrations give: the service role may delete anything, the
+# app's token may not delete from the three tables with no DELETE grant (#1495, #814).
+elif [[ "$args" == *"-X DELETE"* && "$args" == *"Bearer svc-key"* ]]; then route=rest-delete-admin; code=${CURL_ADMIN_DELETE:-204}; body=''
+elif [[ "$args" == *"-X DELETE"* && ( "$args" == *"/rest/v1/display_preferences?"* || "$args" == *"/rest/v1/muted_genre_choice?"* || "$args" == *"/rest/v1/muted_genre?"* ) ]]; then route=rest-delete-denied; code=403; body='{"code":"42501","message":"permission denied for table"}'
 elif [[ "$args" == *"-X DELETE"* ]]; then route=rest-delete; code=${CURL_DELETE:-204}; body=''
 elif [[ "$args" == *"-X POST"* && "$args" == *Authorization* ]]; then route=rls-probe-write; code=${CURL_PROBE_WRITE:-${CURL_WRITE:-201}}; body=''
 elif [[ "$args" == *"-X POST"* ]]; then route=rls-anon-write; code=${CURL_ANON_WRITE:-401}; body='{"code":"42501","message":"new row violates row-level security policy"}'
@@ -284,16 +288,88 @@ else fail "reserved row only: rc=$RC out=$OUT"; fi
 
 echo "verify-rls checks each table against a row the owner wrote (#1024)"
 
-# Every table a migration creates, but entitlement, which no client may write (#1698).
-rls_tables="$(sed -n '/^TABLES="/,/"$/p' "$SYNC/verify-rls.sh" | sed 's/^TABLES=//' | tr -d '"')"
-unlisted=""
-created="$(grep -hoiE 'create table (if not exists )?public\.[a-z_]+' "$REPO_ROOT"/supabase/migrations/*.sql | sed 's/.*public\.//' | sort -u)"
-for t in $created; do
-  [ "$t" = entitlement ] && continue
-  case " $(echo $rls_tables) " in *" $t "*) ;; *) unlisted="$unlisted $t" ;; esac
-done
+# The table names a set of migration files create, one per line, each in full. A
+# declaration whose name cannot be read, or that is outside public, fails the read, so
+# a new form cannot slip past the gate unseen (#1698). Comments are stripped first, and
+# statements are split on `;`, so a create table is read whatever its line breaks.
+created_tables() {
+  python3 -I - "$@" <<'PY'
+import re, sys
+CREATE = re.compile(r'\bcreate\s+table\b', re.I)
+DECL = re.compile(r'\s*create\s+table\s+(?:if\s+not\s+exists\s+)?'
+                  r'((?:"[^"]+"|[A-Za-z_][A-Za-z0-9_]*)(?:\s*\.\s*(?:"[^"]+"|[A-Za-z_][A-Za-z0-9_]*))?)', re.I)
+def fail(msg):
+    print(msg, file=sys.stderr); sys.exit(2)
+for path in sys.argv[1:]:
+    text = re.sub(r'--[^\n]*', '', open(path, encoding='utf-8').read())
+    for stmt in text.split(';'):
+        if not CREATE.search(stmt):
+            continue
+        m = DECL.match(stmt)
+        if not m:
+            fail(f"{path}: cannot read a CREATE TABLE name: {' '.join(stmt.split())[:80]}")
+        parts = [p.strip().strip('"') for p in re.split(r'\s*\.\s*', m.group(1))]
+        if parts[-1].lower() == 'if':
+            fail(f"{path}: cannot read a CREATE TABLE name: {' '.join(stmt.split())[:80]}")
+        if len(parts) == 2 and parts[0] != 'public':
+            fail(f"{path}: table outside public: {m.group(1)}")
+        print(parts[-1])
+PY
+}
+
+# The names in `created` that the RLS list `listed` (space separated) does not name.
+# entitlement is exempt: no client may write it, so it has no probe row (#1698).
+# Fails, printing nothing, when a declaration cannot be read.
+unlisted_tables() {
+  local listed=" $1 " created t
+  shift
+  created="$(created_tables "$@")" || return 2
+  for t in $created; do
+    [ "$t" = entitlement ] && continue
+    case "$listed" in *" $t "*) ;; *) printf '%s ' "$t" ;; esac
+  done
+}
+
+# Every table a migration creates, but entitlement, is in verify-rls's list (#1698).
+rls_tables="$(sed -n '/^TABLES="/,/"$/p' "$SYNC/verify-rls.sh" | sed 's/^TABLES=//' | tr -d '"' | tr '\n' ' ')"
+created="$(created_tables "$REPO_ROOT"/supabase/migrations/*.sql 2>/dev/null)"
+unlisted="$(unlisted_tables "$rls_tables" "$REPO_ROOT"/supabase/migrations/*.sql 2>/dev/null)"
 if [ -n "$created" ] && [ -z "$unlisted" ]; then pass "every table the migrations create is in verify-rls's list"
-else fail "verify-rls does not check:$unlisted"; fi
+else fail "verify-rls does not check: $unlisted (or a CREATE TABLE could not be read)"; fi
+
+# The extractor, on declarations the old pattern cut short or skipped: a digit in the
+# name, a quoted name, a line break inside the statement, no schema, and a comment that
+# mentions one. Each must come out in full.
+FORMS_DIR="$WORK/forms"
+mkdir -p "$FORMS_DIR"
+cat > "$FORMS_DIR/forms.sql" <<'SQL'
+create table if not exists public.muted_genre2 (id bigint);
+CREATE TABLE "public"."quoted_one" (id bigint);
+create table if not exists
+  public.multi_line (
+  id bigint
+);
+create table plain_one (id int); -- create table commented_out (x int);
+SQL
+if [ "$(created_tables "$FORMS_DIR/forms.sql" | tr '\n' ' ')" = "muted_genre2 quoted_one multi_line plain_one " ]; then
+  pass "the table-name read gives every name in full: digits, quotes, line breaks, no schema, no comment"
+else fail "name extraction: $(created_tables "$FORMS_DIR/forms.sql" | tr '\n' ' ')"; fi
+
+# An unlisted table is caught even when its name starts with a listed one: the old pattern
+# read muted_genre2 as muted_genre, and the gate passed.
+printf 'create table if not exists public.muted_genre2 (id bigint);\n' > "$FORMS_DIR/unlisted.sql"
+if [ "$(unlisted_tables " muted_genre " "$FORMS_DIR/unlisted.sql")" = "muted_genre2 " ]; then
+  pass "a table named after a listed one (muted_genre2 beside muted_genre) is reported as unlisted"
+else fail "prefix-named table not reported: $(unlisted_tables " muted_genre " "$FORMS_DIR/unlisted.sql")"; fi
+
+# A declaration the read cannot parse, or one outside public, fails the gate and is not skipped.
+printf 'create table if not exists (id int);\n' > "$FORMS_DIR/unparseable.sql"
+printf 'create table auth.extra (id int);\n' > "$FORMS_DIR/other-schema.sql"
+if ! created_tables "$FORMS_DIR/unparseable.sql" >/dev/null 2>&1 \
+    && ! unlisted_tables " muted_genre " "$FORMS_DIR/unparseable.sql" >/dev/null 2>&1 \
+    && ! created_tables "$FORMS_DIR/other-schema.sql" >/dev/null 2>&1; then
+  pass "a CREATE TABLE that cannot be read, or sits outside public, fails the gate"
+else fail "unreadable declaration was not refused"; fi
 
 # Thirteen tables, each with an owner probe row on the local stack. The cowatch pair needs a peer, which
 # the local stack creates through the admin API. Hosted needs RLS_PEER_USER_ID.
@@ -301,9 +377,18 @@ run local verify-rls.sh
 if [ "$RC" -eq 0 ] && grep -q "RLS looks correct." <<<"$OUT" \
     && [ "$(grep -c 'owner sees its probe row' <<<"$OUT")" -eq 13 ] \
     && [ "$(grep -c '^curl rls-probe-write$' "$CALLS")" -eq 13 ] \
-    && [ "$(grep -c 'cleaned up: ' <<<"$OUT")" -eq 13 ]; then
+    && [ "$(grep -c 'cleaned up: ' <<<"$OUT")" -eq 13 ] \
+    && [ "$(grep -c '^curl rest-delete-admin$' "$CALLS")" -eq 3 ] && [ "$(grep -c '^curl rest-delete-denied$' "$CALLS")" -eq 0 ]; then
   pass "local: every table's probe row is written, seen by its owner, cleaned up, and the anon reads are empty"
 else fail "local verify-rls happy path: rc=$RC out=$OUT"; fi
+
+# A probe row in a table the app may not DELETE from is removed with the service role. A DELETE
+# with the device's token there is refused by the grants, so the stub answers 403 and the cleanup
+# would fail: this pins the route the cleanup takes.
+lib 'REST=http://127.0.0.1:54321/rest/v1; ANON=anon-key; TOKEN=tok.ABC.def; probe_cleanup "$REST/muted_genre" "name=eq.x"'
+if [ "$RC" -eq 0 ] && grep -q "cleaned up: muted_genre" <<<"$OUT" && grep -q '^curl rest-delete-admin$' "$CALLS" && ! grep -q 'rest-delete-denied' "$CALLS"; then
+  pass "a no-DELETE-grant table is cleaned with the service role, never with the device's token"
+else fail "no-grant cleanup: rc=$RC out=$OUT calls=$(cat "$CALLS")"; fi
 
 CURL_ANON_READ='[{"media_id":"someone-else"}]' run local verify-rls.sh
 if [ "$RC" -ne 0 ] && grep -q "LEAK" <<<"$OUT" && ! grep -q "RLS looks correct." <<<"$OUT"; then
@@ -332,21 +417,21 @@ else fail "no session: rc=$RC calls=$(cat "$CALLS")"; fi
 
 RLS_PEER_USER_ID= FAKE_DEVICE_DB="$DEVICE_DB" run "" verify-rls.sh
 if [ "$RC" -ne 0 ] && grep -q "RLS_PEER_USER_ID" <<<"$OUT" \
-    && [ "$(grep -c 'owner sees its probe row' <<<"$OUT")" -eq 9 ] \
+    && [ "$(grep -c 'owner sees its probe row' <<<"$OUT")" -eq 8 ] \
     && ! grep -q "^curl auth-admin$" "$CALLS"; then
   pass "hosted without a peer: the other tables are verified, the cowatch pair is reported, and no account is created"
 else fail "hosted without peer: rc=$RC out=$OUT"; fi
 
 RLS_PEER_USER_ID=peer-1 FAKE_DEVICE_DB="$DEVICE_DB" run "" verify-rls.sh
-if [ "$RC" -eq 0 ] && [ "$(grep -c 'owner sees its probe row' <<<"$OUT")" -eq 11 ] \
-    && [ "$(grep -c 'owner sees its own row (nothing written)' <<<"$OUT")" -eq 2 ] \
-    && [ "$(grep -c '^curl rls-probe-write$' "$CALLS")" -eq 11 ] && [ "$(grep -c '^curl rest-delete$' "$CALLS")" -eq 11 ]; then
-  pass "hosted with a peer: all thirteen tables are verified, and the two with one row per account are only read"
+if [ "$RC" -eq 0 ] && [ "$(grep -c 'owner sees its probe row' <<<"$OUT")" -eq 10 ] \
+    && [ "$(grep -c 'owner sees its own row (nothing written)' <<<"$OUT")" -eq 3 ] \
+    && [ "$(grep -c '^curl rls-probe-write$' "$CALLS")" -eq 10 ] && [ "$(grep -c '^curl rest-delete$' "$CALLS")" -eq 10 ]; then
+  pass "hosted with a peer: all thirteen tables are checked, and the three with no probe row on hosted are only read"
 else fail "hosted with peer: rc=$RC out=$OUT calls=$(cat "$CALLS")"; fi
 
 CURL_OWN_ROW='[]' RLS_PEER_USER_ID=peer-1 FAKE_DEVICE_DB="$DEVICE_DB" run "" verify-rls.sh
-if [ "$RC" -ne 0 ] && [ "$(grep -c 'the account has no row here' <<<"$OUT")" -eq 2 ] && [ "$(grep -c '^curl rls-probe-write$' "$CALLS")" -eq 11 ]; then
-  pass "hosted, an account with no display preferences or marker: both are reported as not verified, and neither is written"
+if [ "$RC" -ne 0 ] && [ "$(grep -c 'the account has no row here' <<<"$OUT")" -eq 3 ] && [ "$(grep -c '^curl rls-probe-write$' "$CALLS")" -eq 10 ]; then
+  pass "hosted, an account with no display preferences, genre mute or marker: all three are reported as not verified, and none is written"
 else fail "hosted without own rows: rc=$RC out=$OUT"; fi
 
 echo "adb with two devices and no MUVISS_DEVICE stops the script"
