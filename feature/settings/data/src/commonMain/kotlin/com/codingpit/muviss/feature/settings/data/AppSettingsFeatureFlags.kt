@@ -9,7 +9,11 @@ import com.codingpit.muviss.core.common.flags.SnoozePeriod
 import com.codingpit.muviss.core.common.flags.SnoozePlacement
 import com.codingpit.muviss.core.common.flags.TriageControlScheme
 import com.codingpit.muviss.core.common.remoteconfig.RemoteConfig
+import com.codingpit.muviss.core.common.widget.NoOpWidgetRefresher
+import com.codingpit.muviss.core.common.widget.WidgetRefresher
+import com.codingpit.muviss.core.common.widget.refreshingAfter
 import com.codingpit.muviss.core.database.AppSettingsQueries
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -36,6 +40,10 @@ class AppSettingsFeatureFlags(
     private val dispatchers: AppDispatchers,
     remoteConfig: RemoteConfig,
     private val clock: AppClock,
+    /** Woken after a switch that changes what the home-screen widgets show (#842). */
+    private val widgets: WidgetRefresher = NoOpWidgetRefresher,
+    // The erase ordering shared with Device Backup (ADR 0034): a write asked before Delete all data is dropped.
+    private val deviceBackupWrites: DeviceBackupWrites = DeviceBackupWrites(),
 ) : FeatureFlags {
 
     override val triageControlScheme: Flow<TriageControlScheme> = settings()
@@ -67,12 +75,18 @@ class AppSettingsFeatureFlags(
     // Off when the row is missing: specials are not counted until the person asks, so a race with `ensureRow` must not count them.
     override val countSpecialsTowardProgress: Flow<Boolean> = settings().map { row -> row?.countSpecialsTowardProgress ?: false }
 
+    // On when the row is missing: this is the Watch Next behaviour #842 shipped with, so a race with `ensureRow` keeps it.
+    override val showSpecialsLeft: Flow<Boolean> = settings().map { row -> row?.showSpecialsLeft ?: true }
+
+    // Off when the row is missing, like the assistant's default: a race with `ensureRow` must not expose a title to it.
+    override val specialsLeftInAssistant: Flow<Boolean> = settings().map { row -> row?.specialsLeftInAssistant ?: false }
+
     // Not a column: served to every install, so nothing local can write it.
     override val byokEnabled: Flow<Boolean> = remoteConfig.values.map { it.byokEnabled }.distinctUntilChanged()
 
     override suspend fun setTriageControlScheme(scheme: TriageControlScheme) = withContext(dispatchers.io) {
         ensureRow()
-        queries.updateTriageControlSchemeStamped(scheme.name, clock.nowEpochMs())
+        queries.updateTriageControlSchemeStamped(scheme.name, clock.nowEpochMs()).await()
         Unit
     }
 
@@ -80,19 +94,19 @@ class AppSettingsFeatureFlags(
     // through here (`ApplySystemMotionDefault` writes the column directly), because it is not a change.
     override suspend fun setAnimationsEnabled(enabled: Boolean) = withContext(dispatchers.io) {
         ensureRow()
-        queries.updateAnimationsEnabledStamped(enabled, clock.nowEpochMs())
+        queries.updateAnimationsEnabledStamped(enabled, clock.nowEpochMs()).await()
         Unit
     }
 
     override suspend fun setTriageDeckAnimations(enabled: Boolean) = withContext(dispatchers.io) {
         ensureRow()
-        queries.updateTriageDeckAnimationsStamped(enabled, clock.nowEpochMs())
+        queries.updateTriageDeckAnimationsStamped(enabled, clock.nowEpochMs()).await()
         Unit
     }
 
     override suspend fun setTickAnimations(enabled: Boolean) = withContext(dispatchers.io) {
         ensureRow()
-        queries.updateTickAnimationsStamped(enabled, clock.nowEpochMs())
+        queries.updateTickAnimationsStamped(enabled, clock.nowEpochMs()).await()
         Unit
     }
 
@@ -104,13 +118,13 @@ class AppSettingsFeatureFlags(
 
     override suspend fun setTriageSnoozePeriod(period: SnoozePeriod) = withContext(dispatchers.io) {
         ensureRow()
-        queries.updateTriageSnoozePeriodStamped(period.name, clock.nowEpochMs())
+        queries.updateTriageSnoozePeriodStamped(period.name, clock.nowEpochMs()).await()
         Unit
     }
 
     override suspend fun setTriageSnoozePlacement(placement: SnoozePlacement) = withContext(dispatchers.io) {
         ensureRow()
-        queries.updateTriageSnoozePlacementStamped(placement.name, clock.nowEpochMs())
+        queries.updateTriageSnoozePlacementStamped(placement.name, clock.nowEpochMs()).await()
         Unit
     }
 
@@ -124,6 +138,29 @@ class AppSettingsFeatureFlags(
         ensureRow()
         queries.updateCountSpecialsTowardProgress(enabled)
         Unit
+    }
+
+    // The app and both widgets render this, so a switch wakes the widgets, the same as a progress write does.
+    override suspend fun setShowSpecialsLeft(enabled: Boolean) {
+        widgets.refreshingAfter(dispatchers.io) {
+            ensureRow()
+            queries.updateShowSpecialsLeft(enabled)
+        }
+    }
+
+    // Fenced against Delete all data (#2008 is the rest of the appSettings setters): this one lets an authorized
+    // AppFunctions caller see titles that have only specials left, so a tap made before an erase must not turn it on
+    // in the row the erase leaves behind, and neither may one made while an erase runs. The choice is taken before the
+    // hop, as Device Backup's is. On and Off follow one rule: dropped only when the erase deleted the row it was for,
+    // so a failed erase neither loses it nor leaves the switch on, and an old Off cannot undo a choice for the next row.
+    override suspend fun setSpecialsLeftInAssistant(enabled: Boolean) {
+        val requestedAt = deviceBackupWrites.request()
+        withContext(dispatchers.io + NonCancellable) {
+            deviceBackupWrites.write(requestedAt) {
+                ensureRow()
+                queries.updateSpecialsLeftInAssistant(enabled)
+            }
+        }
     }
 
     // The motion flags default to true when the row is somehow missing: the

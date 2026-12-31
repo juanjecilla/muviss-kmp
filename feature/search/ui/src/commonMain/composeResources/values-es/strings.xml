@@ -29,6 +29,9 @@
     <string name="back_to_discover">Volver a descubrir</string>
     <string name="genre_empty_title">No hay títulos</string>
     <string name="genre_empty_body">Prueba con otro género.</string>
+    <string name="services_empty_body">Ninguno de tus servicios tiene títulos que mostrar ahora.</string>
+    <string name="services_offline_title">Sin conexión</string>
+    <string name="services_offline_body">En mis servicios necesita conexión. Se cargará cuando vuelvas a tenerla.</string>
     <string name="search_empty_title">Sin resultados</string>
     <string name="search_empty_body">Revisa cómo lo has escrito o prueba con otro título.</string>
 
@@ -96,6 +99,7 @@
     <string name="episode_watched_again">Visto otra vez</string>
     <string name="episode_mark_watched">Marcar como visto</string>
     <string name="episode_log_details_unavailable">No se pudieron cargar los datos de la serie. Conéctate a internet y vuelve a intentarlo.</string>
+    <string name="episode_log_details_failed">No se pudieron cargar los datos de la serie. Vuelve a intentarlo.</string>
     <string name="undo_last">Deshacer el último</string>
     <!-- Screen-reader state of a season header (EPIC 31b, #164). -->
     <string name="a11y_expanded">Desplegada</string>
@@ -221,4 +225,5 @@
     <string name="job_visual_effects_supervisor">Supervisor de efectos visuales</string>
     <string name="job_stunt_coordinator">Coordinador de especialistas</string>
     <string name="job_storyboard_artist">Storyboardista</string>
+    <string name="on_my_services">En mis servicios</string>
 </resources>

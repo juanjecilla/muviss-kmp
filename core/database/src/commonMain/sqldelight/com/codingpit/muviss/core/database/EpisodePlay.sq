@@ -34,6 +34,41 @@
 --     Every read below therefore filters `deleted = 0`; forgetting that filter
 --     silently inflates a play count or the profile watch-streak.
 --
+-- `rewatch` (#1680, ADR 0013's second amendment) marks a viewing recorded with
+-- "watched again" on an episode that already had one. The post-pull merge of
+-- near-simultaneous duplicates never tombstones such a row: two ticks minutes
+-- apart may be one viewing on two phones, but a rewatch was said out loud. It is
+-- only ever set, never cleared, and it is not what counts as a rewatch in the
+-- stats: those stay derived from the rows (ADR 0012).
+--
+-- `merged` (#1709, same amendment) says the merge wrote the row's state, not the
+-- person: on a tombstone, a duplicate folded into another viewing
+-- (`tombstoneDuplicatePlay`); on a live row, one the merge brought back
+-- (`reviveMergedPlay`). Both are provisional, and the next merge may undo them.
+-- The server refuses either onto a removal by the person. Every user removal
+-- writes it 0. Removing one viewing writes that row alone; the merge
+-- tombstones folded into it become inferred removals at the next merge, on
+-- every device (`RemoteApplier.mergeDuplicatePlays`). Clearing an episode's
+-- history, or un-ticking it, makes all its tombstones final (`deleteAllForEpisode`,
+-- `deleteAllForMedia`); an episode found unseen at a sync makes its merge
+-- tombstones inferred removals (`tombstonePlaysForUnseen`).
+--
+-- `removedAtEpochMs` (#1709) is when the person removed the viewing, kept apart
+-- from `updatedAtEpochMs`, which sync moves for other reasons (a clock behind
+-- the row, the server's future clamp). Null means the stamp is that time: a
+-- removal written before this column. The merge compares later viewings with
+-- it, so a viewing recorded after the removal is never folded into it. It is on:
+--
+--   * every removal by the person, written with the time of the removal (#1709
+--     r6), and kept when a restore or the server let it win over a newer write
+--     the merge made;
+--   * an inferred removal (`finalizeRemovedPlay`): `deleted = 1, merged = 1`, a
+--     play within the merge window of a viewing the person removed and
+--     recorded no later than that, holding that removal's time. Like a merge
+--     tombstone, a marked copy of it brings it back: a rewatch the person
+--     recorded on another device was never what they removed. Unlike one, an
+--     unmarked merge write cannot, here or on the server.
+--
 -- The accepted cost is that two viewings of one episode recorded in the same
 -- millisecond collapse into a single row. That is not reachable by tapping.
 CREATE TABLE episodePlay (
@@ -43,7 +78,10 @@ CREATE TABLE episodePlay (
     watchedAtEpochMs INTEGER NOT NULL,
     updatedAtEpochMs INTEGER NOT NULL,
     isDirty INTEGER AS kotlin.Boolean NOT NULL DEFAULT 1,
-    deleted INTEGER AS kotlin.Boolean NOT NULL DEFAULT 0
+    deleted INTEGER AS kotlin.Boolean NOT NULL DEFAULT 0,
+    rewatch INTEGER AS kotlin.Boolean NOT NULL DEFAULT 0,
+    merged INTEGER AS kotlin.Boolean NOT NULL DEFAULT 0,
+    removedAtEpochMs INTEGER
 );
 
 CREATE INDEX episodePlay_episodeId ON episodePlay(episodeId);
@@ -63,8 +101,27 @@ CREATE INDEX episodePlay_dirty ON episodePlay(isDirty) WHERE isDirty = 1;
 -- SQLDelight cannot type). `SqlDelightProgressRepository.playId` is where a
 -- local row's id comes from; a remote one arrives already carrying it.
 upsert:
-INSERT OR REPLACE INTO episodePlay(id, episodeId, mediaId, watchedAtEpochMs, updatedAtEpochMs, isDirty, deleted)
-VALUES (?, ?, ?, ?, ?, ?, ?);
+INSERT OR REPLACE INTO episodePlay(id, episodeId, mediaId, watchedAtEpochMs, updatedAtEpochMs, isDirty, deleted, rewatch, merged)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
+
+-- `upsert` with the removal's time (#1709), for a row that comes from elsewhere: a pull or a restore.
+upsertFromElsewhere:
+INSERT OR REPLACE INTO episodePlay(id, episodeId, mediaId, watchedAtEpochMs, updatedAtEpochMs, isDirty, deleted, rewatch, merged, removedAtEpochMs)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+
+-- Sets the `rewatch` mark alone, for a pull or a restore whose row otherwise loses last-write-wins (#1680). The mark is
+-- only ever set, so it travels even when the rest of the write does not. The stamp is left as it is. A pull uses
+-- `markRewatch` (its server already has the mark); a restore uses `markRewatchDirty`, since the server may not, and an
+-- equal stamp is an accepted write there.
+markRewatch:
+UPDATE episodePlay
+SET rewatch = 1
+WHERE id = :id;
+
+markRewatchDirty:
+UPDATE episodePlay
+SET rewatch = 1, isDirty = 1
+WHERE id = :id;
 
 selectById:
 SELECT *
@@ -75,7 +132,7 @@ WHERE id = :id;
 -- genuinely watched three times goes to two rather than losing its history.
 deleteLatestForEpisode:
 UPDATE episodePlay
-SET deleted = 1, isDirty = 1, updatedAtEpochMs = :updatedAtEpochMs
+SET deleted = 1, merged = 0, removedAtEpochMs = :updatedAtEpochMs, isDirty = 1, updatedAtEpochMs = :updatedAtEpochMs
 WHERE id = (
     SELECT id FROM episodePlay
     WHERE episodeId = :episodeId AND deleted = 0
@@ -90,20 +147,25 @@ WHERE id = (
 -- near-duplicates that may change.
 deleteById:
 UPDATE episodePlay
-SET deleted = 1, isDirty = 1, updatedAtEpochMs = :updatedAtEpochMs
+SET deleted = 1, merged = 0, removedAtEpochMs = :updatedAtEpochMs, isDirty = 1, updatedAtEpochMs = :updatedAtEpochMs
 WHERE id = :id AND deleted = 0;
 
 -- The destructive one, reachable only from episode detail's explicit
 -- "clear watch history".
+--
+-- Every removal by the person stores its time in `removedAtEpochMs` (#1709 r6), apart from the stamp: the stamp keeps
+-- the newer of the row's and the removal's, for last-write-wins on this row, but a stamp already ahead (a clock moved
+-- back) is not when the person removed it, and the merge compares other viewings with that time. A row the merge had
+-- removed before takes the person's time over its inferred one. A server clamp of the stamp leaves it alone too.
 deleteAllForEpisode:
 UPDATE episodePlay
-SET deleted = 1, isDirty = 1, updatedAtEpochMs = :updatedAtEpochMs
-WHERE episodeId = :episodeId AND deleted = 0;
+SET deleted = 1, merged = 0, removedAtEpochMs = :updatedAtEpochMs, isDirty = 1, updatedAtEpochMs = MAX(updatedAtEpochMs, :updatedAtEpochMs)
+WHERE episodeId = :episodeId AND (deleted = 0 OR merged = 1);
 
 deleteAllForMedia:
 UPDATE episodePlay
-SET deleted = 1, isDirty = 1, updatedAtEpochMs = :updatedAtEpochMs
-WHERE mediaId = :mediaId AND deleted = 0;
+SET deleted = 1, merged = 0, removedAtEpochMs = :updatedAtEpochMs, isDirty = 1, updatedAtEpochMs = MAX(updatedAtEpochMs, :updatedAtEpochMs)
+WHERE mediaId = :mediaId AND (deleted = 0 OR merged = 1);
 
 countForEpisode:
 SELECT COUNT(*)
@@ -220,11 +282,16 @@ SELECT *
 FROM episodePlay
 WHERE isDirty = 1;
 
--- Conditional on the stamp the push carried; see `collectionEntry`'s `clearDirty`.
+-- Conditional on the version the push carried: see `collectionEntry`'s `clearDirty`. Here that is every field a write
+-- can change, not the stamp alone. A restore sets the mark without moving the stamp (`markRewatchDirty`), and a
+-- removal stamped `MAX(updatedAtEpochMs, now)` keeps it when the clock is behind the row (#1680, #1709): a push that
+-- left before either sent something else, and must not acknowledge it. So does a restore that changes only the
+-- removal's time (`IS`: either side may be null).
 clearDirty:
 UPDATE episodePlay
 SET isDirty = 0
-WHERE id = :id AND updatedAtEpochMs = :pushedAt;
+WHERE id = :id AND updatedAtEpochMs = :pushedAt AND rewatch = :pushedRewatch AND deleted = :pushedDeleted
+  AND merged = :pushedMerged AND removedAtEpochMs IS :pushedRemovedAt;
 
 -- First sync for an account, and "resync everything" (EPIC 39, ADR 0020). This
 -- is also what lets rewatch history that predates `7.sqm` reach the server: those
@@ -253,8 +320,10 @@ DELETE FROM episodePlay;
 -- same resurrection on a pulled tombstone). A legacy backup or an older
 -- tombstone with a smaller stamp still backfills.
 insertMissingPlaysForSeen:
-INSERT OR REPLACE INTO episodePlay(id, episodeId, mediaId, watchedAtEpochMs, updatedAtEpochMs, isDirty, deleted)
-SELECT p.episodeId || '@' || p.updatedAtEpochMs, p.episodeId, p.mediaId, p.updatedAtEpochMs, p.updatedAtEpochMs, 1, 0
+INSERT OR REPLACE INTO episodePlay(id, episodeId, mediaId, watchedAtEpochMs, updatedAtEpochMs, isDirty, deleted, rewatch)
+SELECT p.episodeId || '@' || p.updatedAtEpochMs, p.episodeId, p.mediaId, p.updatedAtEpochMs, p.updatedAtEpochMs, 1, 0,
+       -- A removed viewing recreated on its own id keeps its mark: the mark is only ever set (#1680).
+       COALESCE((SELECT t.rewatch FROM episodePlay t WHERE t.id = p.episodeId || '@' || p.updatedAtEpochMs), 0)
 FROM episodeProgress p
 WHERE p.mediaId IN :mediaIds
   AND p.seen = 1
@@ -270,12 +339,24 @@ WHERE p.mediaId IN :mediaIds
 -- episode, and the title can never reach Watched. The tombstone's stamp is the
 -- newer of the play's and the un-tick's, so it wins last-write-wins on the
 -- server and every device computes the same one.
+--
+-- The episode's merge tombstones become inferred removals at the un-tick's time (#1709 r8), not removals by the
+-- person: an episode also ends up unseen when its last viewing is removed, and that removes the one viewing alone (its
+-- duplicates follow as inferred removals, `RemoteApplier.mergeDuplicatePlays`). A clear or an un-tick on this device
+-- has already made them the person's (`deleteAllForEpisode`, `deleteAllForMedia`); one on another device sent the rows
+-- it had, and the merge tombstones it never saw are duplicates of those. An inferred removal stays one, and a marked
+-- tombstone is left to the merge.
 tombstonePlaysForUnseen:
 UPDATE episodePlay
 SET deleted = 1,
+    merged = CASE WHEN deleted = 0 THEN 0 ELSE 1 END,
+    removedAtEpochMs = (SELECT p.updatedAtEpochMs FROM episodeProgress p WHERE p.episodeId = episodePlay.episodeId),
     isDirty = 1,
-    updatedAtEpochMs = MAX(updatedAtEpochMs, (SELECT p.updatedAtEpochMs FROM episodeProgress p WHERE p.episodeId = episodePlay.episodeId))
-WHERE deleted = 0
+    updatedAtEpochMs = MAX(
+        updatedAtEpochMs + CASE WHEN deleted = 0 THEN 0 ELSE 1 END,
+        (SELECT p.updatedAtEpochMs FROM episodeProgress p WHERE p.episodeId = episodePlay.episodeId)
+    )
+WHERE (deleted = 0 OR (merged = 1 AND removedAtEpochMs IS NULL AND rewatch = 0))
   AND mediaId IN :mediaIds
   AND EXISTS (SELECT 1 FROM episodeProgress p WHERE p.episodeId = episodePlay.episodeId AND p.seen = 0);
 
@@ -286,24 +367,61 @@ WHERE deleted = 0
 -- would otherwise count the second arrival as a rewatch.
 --
 -- Ordered rather than aggregated: `RemoteApplier.mergeDuplicatePlays` walks
--- this per episode and decides, in Kotlin, which live plays fall inside 5
+-- this per episode and decides, in Kotlin, which plays fall inside 5
 -- minutes of the earliest one in their cluster and tombstones those — see its
 -- KDoc for why that step is not plain SQL (no window functions on Android's
 -- bundled SQLite, per ADR 0012's "No window functions" consequence).
-selectLiveForMediaIds:
+--
+-- It decides over every viewing the person has not removed, live or folded away by an earlier merge (#1709, replacing
+-- `selectLiveForMediaIds`). That set does not depend on the order the rows arrived in, so neither does the answer. An
+-- inferred removal is a candidate once it carries the mark, so the merge brings that rewatch back.
+selectMergeCandidatesForMediaIds:
 SELECT *
 FROM episodePlay
-WHERE mediaId IN :mediaIds AND deleted = 0
+WHERE mediaId IN :mediaIds AND (deleted = 0 OR (merged = 1 AND (removedAtEpochMs IS NULL OR rewatch = 1)))
 ORDER BY episodeId, watchedAtEpochMs, id;
 
+-- The person's removals among the same titles (#1709): a candidate near one of them, recorded no later than it was
+-- removed, is that viewing, and stays removed even when it arrives after the removal (`PlayState.inferredRemovals`).
+-- An inferred removal is not one of them: inferring from an inference made the answer depend on arrival order (#1709 r5).
+selectPersonRemovalsForMediaIds:
+SELECT *
+FROM episodePlay
+WHERE mediaId IN :mediaIds AND deleted = 1 AND merged = 0
+ORDER BY episodeId, watchedAtEpochMs, id;
+
+-- A play of a viewing the person removed (#1709): an inferred removal now, live or a merge tombstone before. It holds
+-- the removal's time, not this write's: what the export and the server keep of when the person removed it. Still
+-- `merged`: the person did not remove this row, so a marked copy brings it back; the server refuses an unmarked merge
+-- write onto it. Stamped past the row's own, as `tombstoneDuplicatePlay` is.
+finalizeRemovedPlay:
+UPDATE episodePlay
+SET deleted = 1, merged = 1, removedAtEpochMs = :removedAtEpochMs, isDirty = 1,
+    updatedAtEpochMs = MAX(updatedAtEpochMs + 1, :updatedAtEpochMs)
+WHERE id = :id AND (deleted = 0 OR merged = 1) AND rewatch = 0;
+
+-- After a restore (#1709): a merge tombstone that carries the mark is live again, as the server would have it. The
+-- merge never deletes a marked viewing, and a restore runs no merge to repair one, nor does a build without sync.
+reviveMarkedMergeTombstones:
+UPDATE episodePlay
+SET deleted = 0, merged = 1, removedAtEpochMs = NULL, isDirty = 1, updatedAtEpochMs = updatedAtEpochMs + 1
+WHERE mediaId IN :mediaIds AND deleted = 1 AND merged = 1 AND rewatch = 1;
+
+-- A merge tombstone the merge no longer stands by: live again, and sent. Still `merged`, so the server can refuse it
+-- over a removal by the person that this device has not pulled yet. Stamped past the tombstone it reverses, so a
+-- slow clock cannot make it a stale write.
+reviveMergedPlay:
+UPDATE episodePlay
+SET deleted = 0, merged = 1, removedAtEpochMs = NULL, isDirty = 1, updatedAtEpochMs = MAX(updatedAtEpochMs + 1, :updatedAtEpochMs)
+WHERE id = :id AND deleted = 1 AND merged = 1;
+
 -- One row's half of `RemoteApplier.mergeDuplicatePlays`: soft-deletes a play
--- decided to be a near-duplicate of another, already-kept one. `updatedAtEpochMs`
--- is the merge's own timestamp rather than a MAX(...) against anything else —
--- two devices that each run this merge sort the same live rows the same way
--- (ties broken by `id`) and so tombstone the same id independently, so which
--- stamp wins last-write-wins does not matter: the surviving content
--- (`deleted = 1`) is identical either way.
+-- decided to be a near-duplicate of another, already-kept one. Two devices that
+-- each run this merge over the same plays reach the same answer, so which one's
+-- stamp wins last-write-wins does not matter once both have pulled the same
+-- rows. A merge can also reverse an earlier one (#1709), so the stamp is past
+-- the row's own: a slow clock cannot make the reversal a stale write.
 tombstoneDuplicatePlay:
 UPDATE episodePlay
-SET deleted = 1, isDirty = 1, updatedAtEpochMs = :updatedAtEpochMs
+SET deleted = 1, merged = 1, isDirty = 1, updatedAtEpochMs = MAX(updatedAtEpochMs + 1, :updatedAtEpochMs)
 WHERE id = :id AND deleted = 0;

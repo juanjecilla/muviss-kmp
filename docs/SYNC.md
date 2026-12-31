@@ -251,6 +251,7 @@ create table collection_entry (
   aired_episodes integer not null default 0,
   favorite boolean not null default false,
   genres text not null default '',
+  genre_ids text not null default '',
   runtime_minutes integer,
   added_at_epoch_ms bigint not null,
   updated_at_epoch_ms bigint not null,
@@ -385,6 +386,8 @@ create table episode_play (
   watched_at_epoch_ms bigint not null,
   updated_at_epoch_ms bigint not null,
   deleted boolean not null default false,
+  rewatch boolean not null default false, -- only ever set, even by a stale write (#1680); see 20261222000000
+  merged boolean not null default false, -- the merge wrote this state, not the person (#1709); see 20261222000000
   primary key (user_id, id)
 );
 
@@ -395,6 +398,9 @@ create policy "own rows only" on episode_play
 create trigger episode_play_lww
   before update on episode_play
   for each row execute function discard_stale_write();
+-- Since 20261222000000 (#1680) this trigger runs `discard_stale_episode_play_write()`
+-- instead: the same rule, plus a `rewatch` mark that a stale write still sets, and the
+-- `merged` rules (#1709): no merge deletion of a marked play, no merge over a removal.
 ```
 
 Notes:
@@ -443,10 +449,40 @@ Notes:
 - No `deleted` filter is applied server-side on select — `SyncEngine` pulls
   tombstoned rows too (so it can propagate the delete locally) and relies on
   `updated_at_epoch_ms` for the `since` filter, same as every other row.
+- `display_preferences` (EPIC 51, ADR 0036, #643) is the Display Preferences
+  group of `appSettings` as **one row per account**, primary key `user_id`:
+  the ten members, one `updated_at_epoch_ms` stamp for the group, and no
+  `deleted` column, since the group is never removed. Device switches are not in
+  it. Migration `20261228000000_display_preferences_sync.sql`, which also makes
+  the entitlement gate and the privileges (#799); pgTAP in
+  `supabase/tests/database/display_preferences_rls.test.sql`. Sync holds no
+  `delete` grant on it: a hard delete leaves no tombstone, so other devices would
+  keep their copy and one would write it back. Erasing the account removes the
+  row through the `auth.users` cascade.
+- `muted_genre_choice` and `muted_genre` (EPIC 51, ADR 0036, #644) are the Muted
+  Genres marker and decisions. The marker is one row per account with no
+  `deleted`: it is never removed, only written again. A decision is keyed by
+  `(media_type, genre_id)`, and a tombstone (`deleted`) is an unmute, which has to
+  travel as a row, because a plain delete leaves no timestamp for the other device to
+  lose to. Decisions are ordinary last-write-wins rows, sent by the ordinary upsert.
+  Migration `20261229000000_muted_genres_sync.sql`, gate and privileges included
+  (#799); pgTAP in
+  `supabase/tests/database/muted_genres_rls.test.sql`. The marker keeps the **earliest**
+  choice, not the latest (#813): `discard_later_choice()` (migration
+  `20261230000000_muted_genre_choice_earliest.sql`, pgTAP in
+  `supabase/tests/database/muted_genre_choice_earliest.test.sql`) discards a push whose
+  `(updated_at_epoch_ms, defaults_at_choice)` is later, and the device applies the same
+  order in `MutedGenreChoiceOrder`. A stamp of `0` (a legacy conversion) yields to any
+  dated choice. The effective set is computed on
+  the device, never on the server: `muted(g) = decision(g)?.let { !deleted } ?: (g in
+  marker.defaults)`.
 
 ## How a sync cycle works (EPIC 39, ADR 0020)
 
-`SyncEngine.syncNow()` runs, under one mutex: **owner check, push, pull, reconcile**.
+`SyncEngine.syncNow()` runs, under one mutex: **owner check, read a dirty
+Display Preferences group, push, pull, reconcile**. The read is the one
+table-specific step (ADR 0036, #643), and it is described under **Read before
+push** below.
 
 **Owner check.** `syncState.ownerAccountId` is the account this database's user
 data belongs to. No owner (a fresh install, or any install from before it
@@ -457,6 +493,179 @@ uploads rewatch history from before plays synced. A *different* account returns
 `resolveAccountChange(DiscardLocalData | MergeLocalDataIntoAccount)`. Plain
 sign-out keeps the owner. `resyncEverything()` is the repair path: forget the
 cursors, mark everything dirty, run a normal cycle.
+
+**Read before push (ADR 0036, #643, #801).** A dirty Display Preferences group is
+read from the account before the push, so a device that has never seen the
+account cannot push its defaults over the account's values. This is the cycle's
+only table-specific ordering. The read is `SyncBackend.pullAs` restricted to that
+table, always from the beginning (it is one row per account, so one page), and
+it does not move the cursor: the main pull does that at the end, as for every
+table. What happens next depends on the stamps, not on the cursor:
+
+**The Muted Genres marker is read first too (#644), but it is not merged.** It is
+an earliest-choice snapshot (#813) sent by the ordinary upsert, never the Display
+Preferences compare-and-set. A dirty marker is read from the account before the
+push (from its cursor, or from the beginning when it is stamped `0`, a converted
+legacy list) and that page is applied under the earliest-choice order
+(`MutedGenreChoiceOrder`): the account's marker wins only when it is the earlier
+choice, and a clean local marker that is strictly earlier is marked dirty so the next cycle sends it back. The push then sends the local one only if it is still
+dirty and still the version that read saw: a marker written after the read
+waits, dirty, for the next cycle (#814). Decisions are not read first: each one is its own row. Before any of
+that, at the start of every cycle, the device converts its own legacy
+`appSettings.mutedGenres` string if it has not yet (`PendingLocalConversion`,
+bound by `:app:shared` to the settings feature): a marker pulled from the account
+would otherwise make the conversion believe the person had already chosen, and a
+custom list made before sync existed would be lost. A pulled marker replaces the
+local one whole, snapshot included (#813); only a backup restore pins a converted
+list's kept defaults as decisions first (#814, ADR 0036 "Conversion").
+
+- The account has no group: the local group is sent as it is.
+- The account's group is newer than the local unsent edits, or the local group
+  is stamped `0` (the `26.sqm` backfill; a legacy restore raises a null or zero
+  stamp to `1` and otherwise keeps the local stamp, so a restored group is never
+  stamped `0`): the account's group is applied whole and clean, and
+  nothing is sent.
+- Otherwise the two are merged **for the push only**: a member this device
+  changed since the account last saw the group keeps this device's value, every
+  other member takes the account's, with the local stamp. The merged values are written to the row,
+  clean, only once the push has landed and only if the group is still what was
+  read, by stamp and by value (a legacy restore can change values and keep the
+  stamp). `animationsEnabled` is the exception: the OS reduce-motion default
+  written during the upload is not a change, so it is kept and the group is
+  still marked clean; only a write that marked it after the read (a restore)
+  holds it to the read. Until then the dirty row holds only this device's own edits, so a cycle
+  that stops part-way never leaves an account value looking like a local choice.
+
+A group that becomes dirty after the read (an edit while an earlier table is
+uploading) is not sent by that cycle; the next one reads the account first. The
+main pull replaces a clean, stamp-`0` or older group whole and leaves a dirty
+group with newer or equal unsent edits as it is. After the read the engine asks
+the remote switch and the session again, and every request of the cycle is bound
+to the account it started with (`pushAs`/`pullAs`): a sign-in landing mid-cycle
+answers `AccountChanged` and nothing is sent with the other account's token.
+
+**The group's write is a compare-and-set (#801).** The merge is only right while
+the account still holds the copy it was made against, so the group is never
+upserted. With no account copy at the read it is a plain insert (a row created
+since fails `23505`); otherwise a `PATCH ...?server_seq=eq.<seq>` with
+`Prefer: return=representation`, where `<seq>` is the `server_seq` the read saw
+(the read page's cursor). Another device's write in between moves `server_seq`,
+the update matches nothing and answers `[]`. Either miss writes nothing, leaves
+the group dirty and ends the cycle as `Success(displayPreferencesDeferred =
+true)`. So does an update the last-write-wins trigger discards (the server clock
+behind the stored stamp): it still matches the filter and comes back, but with
+the `server_seq` it had, and only a new `server_seq` counts as landed. The miss
+itself clears nothing; the main pull that follows applies the normal stamp rules,
+so a newer account group still replaces the local one whole and clean, and a
+deferred cycle can end with a clean group and nothing left to merge. Otherwise
+the next cycle reads and merges again. Without it, a group from another device with a
+lower stamp than this device's unsent edit would be overwritten by values this
+device read before that group existed. The group is sent last, after the
+library.
+
+**The group never holds up the library (#801).** If the read fails (a failure
+of that one table), the group is skipped for the cycle, stays dirty, and the
+library is pushed as usual; the outcome is `Success(displayPreferencesDeferred =
+true)` when the rest of the cycle, the library push and the main pull,
+completes. If the same table error recurs on the main pull, the cycle ends in a
+failure instead, and the coordinator retries it as it retries any failure. The skip itself clears nothing, but the main pull that follows applies
+the normal stamp rules: a newer account group replaces the local one whole and
+clean, so the cycle can end deferred with a clean group and no pending merge.
+Cancellation and an account switch still end the cycle. A project without the
+table (its migration not applied) answers PostgREST's `404`/`PGRST205`: the
+read and the main pull take it as an empty table and leave its cursor where it
+was, the write is a miss, and the library's pull, reconciliation and cursors
+complete. Any other failure of the main pull still moves no cursor.
+
+**A deferred cycle schedules no retry.** `Success(displayPreferencesDeferred =
+true)` is a success to `SyncCoordinator`: it ends the retry loop, and nothing
+re-runs the cycle for the group alone. The group stays dirty and the next
+normal trigger (foreground, a change, periodic, manual) sends it. A deferred
+cycle that also pushed library rows lowers the pending count the coordinator
+watches (the dirty group is still counted), which can start one more
+change-triggered cycle after the rate limit; it is one cycle, not a loop. That is deliberate: on a project without the table
+every cycle defers, and a retry would loop every 15 minutes for nothing.
+
+**Which members changed (#801).** Each stamped setter marks its member in a
+bitmask; a legacy (unstamped) restore marks the members it changes, and a
+stamped restore that wins marks every member, because it replaces the group as
+a unit: a restored value equal to the local one must still win over an older
+account group. A pull that writes the
+group clean clears the mask. A push that lands marks the group clean and leaves
+the stored mask row as it was: a clean group ignores that row, so a nonzero
+stored value after a landed push is not a failed push. The row is rewritten
+only when an edit during the upload keeps the group
+dirty, the account still has every member that was sent, so their marks are
+retired and only the members marked since the engine read the group stay
+marked. A member changed during the upload keeps its mark even when it ends at
+the value that was sent, because that edit can be newer than the account's
+copy by the next merge. Which members were marked since the read is a second
+reserved row, `_displayPreferencesMarkedSinceRead`, emptied just before the
+read. The mask lives in `syncCursor` under the reserved name
+`_displayPreferencesDirtyMembers` (no migration number was free; a column can
+replace it once one is). `loadCursors` reads only table keys, so neither row is
+a cursor; `resetCursors` (owner change, resync, the weekly full pull) leaves
+both alone; Delete all data removes them. It means something only while the group is
+dirty, and a dirty group without it (an older build's edit, the backfill) falls
+back to "every member that differs from its first-run value". Owner adoption
+and "resync everything" add the members that differ from their first-run value
+to the marks; a group that is already dirty keeps the marks it has, including
+one on a member changed back to its first-run value, so that member still
+keeps its local value at the next merge.
+
+A fresh install's region is seeded from the device (#1304), and the seed is
+not a choice. A third reserved row, `_regionSeeded`, says so: the row that
+creates the settings row writes it when the seed is not `US`, and every write
+whose region a person, a backup or the account supplied removes it, even when
+that region equals the seed (a region setter, a pull, a winning stamped
+restore, a legacy restore that takes the file's region, a landed push that
+took the account's region, discarding local data). A write that leaves the
+seed in place keeps it: a legacy restore of `US` or a losing stamped one, a
+change to another preference, a pull of this device's own group coming back,
+a push made when the account had no copy, which sends the seed itself as an
+older device sends its untouched `US`, and a push merged with the account's
+copy of this device's own earlier upload of the seed. That copy is recognised
+by the seed's upload records, one reserved row per push that sent the seed,
+`_regionSeedSent:<stamp>` with `seq` the group stamp it sent. Each is added
+just before its send, so an acknowledgement lost to a timeout still counts,
+and only added to: a send that fails before it lands never replaces the record
+of an earlier one that landed, so a retry still recognises the account's copy
+at that older stamp. A landed push does not retire older records either: they
+belong to the device, not to one account, and a merge back into an account this
+device pushed to before finds its copy at one of them. The set keeps the
+newest eight, and that is an accepted limit (#2050): an account this device
+last pushed to more than eight seed pushes ago reads as having supplied its
+region. An account copy holding the seed at a recorded stamp is this
+device's own, and only then: a theme edit since then does not turn the seed
+into a choice, a copy at an equal stamp holding another region is the
+account's, and so is a copy holding the seed at a stamp no send recorded, even
+the stamp being sent. Equal stamps prove nothing on their own: every legacy
+restore writes the fixed stamp `1`, so two devices reach it independently.
+Two limits are accepted, because the wire carries no provenance (#2050). Once
+another device has pulled the uploaded seed and pushed the group again, its
+copy has a stamp this device never sent, and its region is the account's (as
+an older device's untouched `US` is). And a send that failed is still
+recorded, since it may have landed, so an independent copy holding the same
+region at that very stamp reads as this device's. While the
+row exists, every value-derived mask leaves the region bit out, so
+owner adoption never offers the seed over the account's region, and a legacy
+restore fills the region as it fills `US`. The group stamp cannot carry this:
+any other preference moves it. Every write that removes `_regionSeeded`
+removes the upload records with it. `resetCursors` keeps both, so "resync
+everything" and a merge into another account leave them as they were; discarding
+local data for another account and Delete all data
+remove them, and after Delete all data the re-seeded row writes the flag again.
+`RegionSeedProvenanceGridTest` (`:core:sync`) pins the whole grid of events:
+uploads, theme-only edits after one, lost acknowledgements, sends that fail
+once or twice before a retry lands (after a newer edit, after a lost
+acknowledgement, across an app restart, before an account change), a merge
+back into an account pushed to before, account
+copies older, equal and newer, stamp collisions (the legacy stamp `1`, a group
+stamped `0`, an unsent copy at the read's own stamp), resync everything and an
+account change either way.
+
+One cost is accepted: an unsent edit to one member is replaced by an account
+group that is newer than it, because the group is one row with one stamp.
 
 **Push.** Table by table, parents first, at most 500 rows per request. Bodies
 carry `null` explicitly (`"rating":null`) because PostgREST's merge-duplicates
@@ -469,7 +678,8 @@ the request was on the wire is sent next time.
 looped until an **empty** page: Supabase's `max_rows` cuts a response silently,
 so a short page does not mean finished. Each page is applied in one
 transaction. A pulled row replaces a local one when the local row is clean or
-the pulled one is strictly newer than unsent edits; a winning `collectionEntry`
+the pulled one is strictly newer than unsent edits (the Muted Genres marker is the
+exception: the earliest choice wins, dirty or not, #813); a winning `collectionEntry`
 takes user fields only (favorite, rating, note, tombstone, add date) and keeps
 this device's snapshot fields.
 
@@ -478,8 +688,13 @@ episode with `seen = 1` and no live play gets one at the tick's timestamp, and
 an episode with `seen = 0` has its plays tombstoned; near-simultaneous
 duplicate plays of one episode from different devices (within 5 minutes) are
 merged down to the earliest, so a race between two unsynced ticks does not
-read as a rewatch (issues #87/#97, ADR 0013's 2026-09-28 amendment); and
-`airedEpisodes` is raised to the number ticked. Only then do the six cursors
+read as a rewatch (issues #87/#97, ADR 0013's 2026-09-28 amendment), except a
+play recorded with "watched again", which always stays, and the earliest play
+without that mark, which a rewatch from a slow clock can precede (#1680). The
+merge's own tombstones are provisional (`merged`, #1709): it decides over every
+play the person has not removed, so the answer does not depend on which device
+synced first, and the server keeps it from deleting a marked play or undoing a
+removal by the person; and `airedEpisodes` is raised to the number ticked. Only then do the six cursors
 move, in one transaction. A pull that fails anywhere moves none of them.
 
 **Cursors** are `syncCursor(tableName, seq)`: one row per table, the last

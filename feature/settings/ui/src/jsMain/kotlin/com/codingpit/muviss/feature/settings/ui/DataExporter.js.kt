@@ -2,6 +2,7 @@ package com.codingpit.muviss.feature.settings.ui
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import com.codingpit.muviss.core.common.erase.DataEraseFence
 import kotlinx.browser.document
 import org.w3c.dom.HTMLAnchorElement
 import org.w3c.dom.url.URL
@@ -21,7 +22,8 @@ import org.w3c.files.BlobPropertyBag
  * export it receives is the user's current library.
  */
 private class WebDataExporter : DataExporter {
-    override fun export(json: String, fileName: String) {
+    override suspend fun export(export: DataEraseFence.Guarded<String>, fileName: String) {
+        val json = export.value
         val blob = Blob(arrayOf(json), BlobPropertyBag(type = "application/json"))
         val url = URL.createObjectURL(blob)
         val anchor = document.createElement("a") as HTMLAnchorElement
