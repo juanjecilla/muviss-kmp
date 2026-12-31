@@ -8,6 +8,7 @@ import com.codingpit.muviss.feature.collection.api.CollectionSummary
 import com.codingpit.muviss.feature.search.domain.DiscoverCache
 import com.codingpit.muviss.feature.search.domain.DiscoverFeed
 import com.codingpit.muviss.feature.search.domain.DiscoverMediaUseCase
+import com.codingpit.muviss.feature.search.domain.ForYouAnswer
 import com.codingpit.muviss.feature.search.domain.NoDiscoverCache
 import com.codingpit.muviss.feature.search.domain.RecommendationsUseCase
 import com.codingpit.muviss.feature.search.domain.Saved
@@ -253,15 +254,18 @@ class ForYouTasteTest {
      * A taste scenario: [answer] decides each genre request in turn (1-based), and [hold], while set, holds every one.
      * It is given to the constructor because the first run starts there.
      */
+    @Suppress("LongParameterList") // Each argument is one knob a scenario turns; most keep their default.
     private inner class TasteScenario(
         library: List<CollectionSummary>,
         var hold: CompletableDeferred<Unit>? = null,
         val clock: FakeClock = FakeClock(epochMs = 0L),
         val cache: TasteMemoryCache = TasteMemoryCache(),
         recommendation: (MediaId) -> Result<PagedResult<MediaSummary>> = { id -> Result.success(PagedResult(listOf(title("rec-${id.external}")), 1, 1)) },
+        taste: FakeTasteProfile = likes("movie:28"),
         answer: (Int) -> Result<PagedResult<MediaSummary>>,
     ) {
         val online = MutableStateFlow(true)
+        val collection = FakeSearchCollectionApi(library)
         private val repo = FakeRepo(
             discoverResult = { _, page, genreId ->
                 if (genreId == null) {
@@ -278,14 +282,14 @@ class ForYouTasteTest {
             SearchMediaUseCase(repo),
             DiscoverMediaUseCase(repo),
             RecommendationsUseCase(repo),
-            FakeSearchCollectionApi(library),
+            collection,
             FakeTriageApi(),
             FakeMutingApi(),
             DiscoverFeed(repo, cache, clock),
             object : ConnectivityMonitor {
                 override val isOnline = online
             },
-            taste = likes("movie:28"),
+            taste = taste,
         )
 
         fun reconnect() {
@@ -386,6 +390,135 @@ class ForYouTasteTest {
 
         assertEquals(listOf("taste-28"), vm.state.value.forYou.map { it.id.external })
     }
+
+    // The For you run as a table (#406, round 3): each row walks one sequence of inputs, holds and answers, and checks
+    // after every step what the row shows, whether it is a placeholder, and how many genre requests were made. The
+    // emission and debt rules it walks are the tables in SearchViewModel.emitForYou's KDoc.
+
+    /** One step of a row: [act] on the scenario, then the expected titles, placeholder and genre-request count (null: unchecked). */
+    private class Step(
+        val label: String,
+        val ids: List<String>? = null,
+        val skeleton: Boolean? = null,
+        val genreRequests: Int? = null,
+        val act: TasteScenario.() -> Unit = {},
+    )
+
+    /** How a row starts: the library, the liked genres, the clock, and whether every genre request is held at first. */
+    private class Start(
+        val library: List<CollectionSummary>,
+        val liked: List<String> = listOf("movie:28"),
+        val clockMs: Long = 0L,
+        val held: Boolean = false,
+    )
+
+    /** A row: how the scenario starts, then its steps, the first of which checks the state right after the first run. */
+    private class Row(
+        val name: String,
+        val start: Start,
+        val prepare: suspend TasteMemoryCache.() -> Unit = {},
+        val answer: (Int) -> Result<PagedResult<MediaSummary>>,
+        val steps: List<Step>,
+    )
+
+    private fun notSeed(id: String) = favorite(id).copy(favorite = false)
+
+    private val movie28 = GenreKey(MediaType.MOVIE, "28")
+
+    private fun rows(): List<Row> = listOf(
+        Row(
+            name = "seedless: a cached title saved while its genre request is held leaves at once",
+            start = Start(emptyList(), clockMs = DiscoverFeed.TTL_MS + 1, held = true),
+            prepare = { saveTasteGenre(movie28, PagedResult(listOf(title("a")), 1, 1), 0L, language()) },
+            answer = { page("a", "c") },
+            steps = listOf(
+                Step("the stale stored page shows while its request is held", ids = listOf("a"), skeleton = false),
+                Step("a is saved (not a seed): pending, empty, still a placeholder", ids = emptyList(), skeleton = true) { collection.library.value = listOf(notSeed("a")) },
+                Step("the request settles", ids = listOf("c"), skeleton = false) { release() },
+            ),
+        ),
+        Row(
+            name = "one seed whose fresh stored answer is empty keeps the placeholder while the genre is asked",
+            start = Start(listOf(favorite("1")), held = true),
+            prepare = { saveForYou(listOf(MediaId.tmdbMovie("1")), listOf(ForYouAnswer(MediaId.tmdbMovie("1"), emptyList(), 0L)), language()) },
+            answer = { page("taste-28") },
+            steps = listOf(
+                Step("the empty stored answer is pending, not settled", ids = emptyList(), skeleton = true, genreRequests = 0),
+                Step("the genre answers", ids = listOf("taste-28"), skeleton = false, genreRequests = 1) { release() },
+            ),
+        ),
+        Row(
+            name = "one seed, nothing stored, no genre liked: the settled answer ends the placeholder",
+            start = Start(listOf(favorite("1")), liked = emptyList()),
+            answer = { page("never") },
+            steps = listOf(Step("settled", ids = listOf("rec-1"), skeleton = false, genreRequests = 0)),
+        ),
+        Row(
+            name = "seedless with nothing liked settles empty and asks nothing",
+            start = Start(emptyList(), liked = emptyList()),
+            answer = { page("never") },
+            steps = listOf(Step("settled empty", ids = emptyList(), skeleton = false, genreRequests = 0)),
+        ),
+        Row(
+            name = "a failed genre skipped by the seed budget stays owed and earns no run until it is eligible again",
+            start = Start(listOf(favorite("1"), favorite("2")), clockMs = DiscoverFeed.TTL_MS / 6),
+            prepare = { saveTasteGenre(movie28, PagedResult(listOf(title("taste-old")), 1, 1), 0L, language()) },
+            answer = { n -> if (n == 1) Result.failure(MetadataError.Offline()) else page("taste-new") },
+            steps = listOf(
+                Step("the fresh stored page is used, no request", ids = listOf("rec-1", "rec-2", "taste-old"), genreRequests = 0),
+                Step("a failed Refresh keeps the stored page and owes the genre", ids = listOf("rec-1", "rec-2", "taste-old"), genreRequests = 1) { vm.refresh() },
+                Step("a third seed leaves no room for the genre", ids = listOf("rec-1", "rec-2", "rec-3"), genreRequests = 1) {
+                    collection.library.value = listOf(favorite("1"), favorite("2"), favorite("3"))
+                },
+                Step("a reconnection asks nothing: the genre is not eligible", ids = listOf("rec-1", "rec-2", "rec-3"), genreRequests = 1) { reconnect() },
+                Step("back to two seeds, the owed genre is asked whatever its page's age", ids = listOf("rec-1", "rec-2", "taste-new"), genreRequests = 2) {
+                    collection.library.value = listOf(favorite("1"), favorite("2"))
+                },
+            ),
+        ),
+        Row(
+            name = "a failed genre request is retried on reconnection, once it answers no reconnection asks again",
+            start = Start(emptyList()),
+            answer = { n -> if (n == 1) Result.failure(MetadataError.Offline()) else page("taste-28") },
+            steps = listOf(
+                Step("the failure settles the row empty", ids = emptyList(), skeleton = false, genreRequests = 1),
+                Step("the reconnection pays the debt", ids = listOf("taste-28"), genreRequests = 2) { reconnect() },
+                Step("nothing is owed now", ids = listOf("taste-28"), genreRequests = 2) { reconnect() },
+            ),
+        ),
+    )
+
+    private fun TasteScenario.release() {
+        val gate = hold
+        hold = null
+        gate?.complete(Unit)
+    }
+
+    @Test
+    fun the_for_you_run_table_holds_step_by_step() = runTest {
+        for (row in rows()) {
+            genreRequests.clear()
+            val cache = TasteMemoryCache().apply { row.prepare(this) }
+            val scenario = TasteScenario(
+                library = row.start.library,
+                hold = if (row.start.held) CompletableDeferred() else null,
+                clock = FakeClock(epochMs = row.start.clockMs),
+                cache = cache,
+                taste = likes(*row.start.liked.toTypedArray()),
+                answer = row.answer,
+            )
+            for (step in row.steps) {
+                step.act(scenario)
+                advanceUntilIdle()
+                val state = scenario.vm.state.value
+                val at = "${row.name} / ${step.label}"
+                step.ids?.let { assertEquals(it, state.forYou.map { t -> t.id.external }, at) }
+                step.skeleton?.let { assertEquals(it, state.forYouSkeleton, at) }
+                step.genreRequests?.let { assertEquals(it, genreRequests.size, at) }
+                assertFalse(state.discoverSaved, "$at: a taste request never raises the banner")
+            }
+        }
+    }
 }
 
 /** An in-memory [DiscoverCache] with the taste pages (#406), keyed by language like the real one. */
@@ -393,6 +526,7 @@ private class TasteMemoryCache : DiscoverCache {
     private val genres = mutableMapOf<Pair<MediaType, String>, Saved<List<Genre>>>()
     private val pages = mutableMapOf<Triple<MediaType, Int, String>, Saved<PagedResult<MediaSummary>>>()
     private val tastes = mutableMapOf<Pair<GenreKey, String>, Saved<PagedResult<MediaSummary>>>()
+    private val forYou = mutableMapOf<Pair<List<MediaId>, String>, List<ForYouAnswer>>()
 
     override fun language(): String = "en-US"
 
@@ -407,6 +541,10 @@ private class TasteMemoryCache : DiscoverCache {
     override suspend fun tasteGenre(genre: GenreKey, language: String): Saved<PagedResult<MediaSummary>>? = tastes[genre to language]
     override suspend fun saveTasteGenre(genre: GenreKey, result: PagedResult<MediaSummary>, fetchedAtEpochMs: Long, language: String) {
         tastes[genre to language] = Saved(result, fetchedAtEpochMs)
+    }
+    override suspend fun forYou(seeds: List<MediaId>, language: String): List<ForYouAnswer>? = forYou[seeds to language]
+    override suspend fun saveForYou(seeds: List<MediaId>, answers: List<ForYouAnswer>, language: String) {
+        forYou[seeds to language] = answers
     }
 }
 
