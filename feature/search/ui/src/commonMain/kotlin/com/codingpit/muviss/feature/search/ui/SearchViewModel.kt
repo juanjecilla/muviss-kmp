@@ -268,7 +268,8 @@ class SearchViewModel(
                 mutingKnown = true
                 _state.update { it.copy(showMuted = next.showMuted, hasMuted = next.hasMuted, servicesAvailable = servicesOffered()) }
                 if (firstMuting) {
-                    loadDiscover()
+                    // A query typed before the first muting keeps its debounce; returnToDiscover loads Discover when it is cleared.
+                    if (!searchPending()) loadDiscover()
                     reloadServiceShelf()
                 } else if (changed) {
                     onMutingChanged()
@@ -396,8 +397,8 @@ class SearchViewModel(
         if (browsing.mode == SearchMode.SERVICE_BROWSE) {
             val type = browsing.selectedGenreType
             when {
-                // selectServices and clearGenre both cancel the debounce that will run the typed search. The old
-                // browse is still invalidated, so its titles cannot outlive the inputs they came from.
+                // selectServices and clearGenre both cancel the debounce that will run the typed search (and drop the
+                // query). The old browse is still invalidated, so its titles cannot outlive the inputs they came from.
                 searchPending(browsing) -> {
                     restartPaging()
                     browseRegion = null
@@ -419,7 +420,9 @@ class SearchViewModel(
      * One definition for every automatic restart (a reconnection, a muting change, a service change, the browse's own
      * retry): a typed query has been entered and no search has run yet, because the debounce is still waiting. Discover
      * or a browse is showing underneath it, and each restart cancels the job that would run that search. SEARCH_RESULTS
-     * is not pending: its own reload re-runs the same query at once, so it is never blocked.
+     * is not pending: its own reload re-runs the same query at once, so it is never blocked. It is only true while a
+     * debounce really is scheduled: everything that cancels one outside SEARCH_RESULTS either runs the search (a Retry)
+     * or drops the query with it (Back, a genre or services browse), so no query is left that nothing will answer.
      */
     private fun searchPending(s: SearchUiState = _state.value): Boolean = s.query.isNotBlank() && s.mode != SearchMode.SEARCH_RESULTS
 
@@ -428,31 +431,7 @@ class SearchViewModel(
         loadJob?.cancel()
         restartPaging()
         if (query.isBlank()) {
-            // The typing just cancelled whatever was loading: a browse's first page, or a cold Discover load. Nothing else
-            // clears `loading` on the way back, so Discover would keep its skeleton up. Discover with no content (a cold
-            // load cancelled or failed, or a search's error on top of it) is started again here: the error is cleared
-            // below, so leaving it would show no shelves, no error and no Retry. Nothing else reloads it unless it is stale.
-            val s = _state.value
-            val discoverNeverLoaded = s.movieGenres.isEmpty() && s.tvGenres.isEmpty() &&
-                s.popularMovies.isEmpty() && s.popularTv.isEmpty()
-            _state.update {
-                it.copy(
-                    mode = SearchMode.DISCOVER,
-                    error = null,
-                    selectedGenre = null,
-                    selectedGenreType = null,
-                    genreResults = emptyList(),
-                    genrePage = 1,
-                    genreTotalPages = 1,
-                    loading = false,
-                )
-            }
-            when {
-                discoverStale -> reloadDiscoverIfStale()
-
-                // The first Discover waits for the first muting (see the muting collector), so it is not started before it.
-                discoverNeverLoaded && mutingKnown -> loadDiscover()
-            }
+            returnToDiscover()
             return
         }
         loadJob = viewModelScope.launchReporting {
@@ -475,6 +454,8 @@ class SearchViewModel(
             _state.update {
                 it.copy(
                     mode = SearchMode.GENRE_BROWSE,
+                    // A browse opened under a typed query whose debounce has not fired drops it: the debounce was cancelled above.
+                    query = "",
                     selectedGenre = genre,
                     selectedGenreType = type,
                     loading = true,
@@ -517,6 +498,8 @@ class SearchViewModel(
             _state.update {
                 it.copy(
                     mode = SearchMode.SERVICE_BROWSE,
+                    // As in selectGenre: the typed query's debounce was cancelled above, so the query goes with it.
+                    query = "",
                     selectedGenre = null,
                     selectedGenreType = type,
                     loading = true,
@@ -569,25 +552,48 @@ class SearchViewModel(
         }
     }
 
-    /** Leaves [SearchMode.GENRE_BROWSE] back to the discover carousels. */
+    /**
+     * Back from a [SearchMode.GENRE_BROWSE] or [SearchMode.SERVICE_BROWSE] to the discover carousels. A query typed in
+     * the browse whose debounce has not fired yet is dropped with it: this cancels that debounce, so keeping the text
+     * would leave a query that no search will ever answer (see [searchPending]).
+     */
     fun clearGenre() {
         loadJob?.cancel()
         restartPaging()
         browseRegion = null
+        returnToDiscover()
+    }
+
+    /**
+     * The one way back to Discover, for a cleared query and for Back alike. Whatever was loading (a browse's first page,
+     * a cold Discover load, a search) has just been cancelled, and nothing else clears `loading`, so Discover would keep
+     * its skeleton up. Discover with no content (a cold load cancelled or failed, also by a browse opened during it) is
+     * started again here: the error is cleared, so leaving it would show no shelves, no error and no Retry. Otherwise
+     * nothing reloads it unless it is stale.
+     */
+    private fun returnToDiscover() {
+        val s = _state.value
+        val discoverNeverLoaded = s.movieGenres.isEmpty() && s.tvGenres.isEmpty() &&
+            s.popularMovies.isEmpty() && s.popularTv.isEmpty()
         _state.update {
             it.copy(
                 mode = SearchMode.DISCOVER,
+                query = "",
+                error = null,
                 selectedGenre = null,
                 selectedGenreType = null,
                 genreResults = emptyList(),
                 genrePage = 1,
                 genreTotalPages = 1,
-                error = null,
-                // The browse just cancelled was the one that set loading; nothing else is loading the browse's grid.
                 loading = false,
             )
         }
-        reloadDiscoverIfStale()
+        when {
+            discoverStale -> reloadDiscoverIfStale()
+
+            // The first Discover waits for the first muting (see the muting collector), so it is not started before it.
+            discoverNeverLoaded && mutingKnown -> loadDiscover()
+        }
     }
 
     /** Loads the next page for whichever paged mode is active; a no-op in [SearchMode.DISCOVER]. */
@@ -609,6 +615,13 @@ class SearchViewModel(
      */
     fun retry() {
         val s = _state.value
+        // A Retry still on screen while a typed query waits on its debounce runs that search now: reloading what is
+        // underneath would cancel the debounce and leave the query unanswered.
+        if (searchPending(s)) {
+            loadJob?.cancel()
+            loadJob = viewModelScope.launchReporting { runSearch(s.query, page = 1) }
+            return
+        }
         if (s.mode == SearchMode.DISCOVER) {
             // A Discover load in flight is not restarted: a second request would cancel the first and ask TMDB twice
             // (#965). The Retry is recorded instead, and that load's outcome follows the person's request (#980).

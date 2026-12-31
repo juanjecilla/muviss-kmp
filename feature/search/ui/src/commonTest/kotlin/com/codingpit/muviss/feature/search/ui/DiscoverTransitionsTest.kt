@@ -11,6 +11,7 @@ import com.codingpit.muviss.feature.search.domain.SearchMediaUseCase
 import com.codingpit.muviss.feature.search.domain.SearchRepository
 import com.codingpit.muviss.feature.settings.api.TasteItem
 import com.codingpit.muviss.feature.settings.api.TasteKind
+import com.codingpit.muviss.models.Genre
 import com.codingpit.muviss.models.GenreKey
 import com.codingpit.muviss.models.MediaId
 import com.codingpit.muviss.models.MediaSummary
@@ -57,6 +58,13 @@ import kotlin.test.assertTrue
  * | region change in a browse                    | off     | none  | kept             | ES            | ES page 1 only          |
  * | region change while page 2 is pending        | off     | none  | kept             | ES            | ES page 1, no US page 2 |
  * | region change under a pending typed search   | off     | none  | kept             | ES            | search runs, not browse |
+ * | typed in a service browse, Back in debounce  | off     | none  | kept, refreshable| US            | -, query cleared        |
+ * | typed in a genre browse, Back in debounce    | off     | none  | reloads on mute  | US            | -, query cleared        |
+ * | genre tapped during cold load, then Back     | off     | none  | loaded again     | US            | -                       |
+ * | services tapped during cold load, then Back  | off     | none  | loaded again     | US            | -                       |
+ * | genre chip tapped during the debounce        | off     | none  | kept             | US            | genre, query cleared    |
+ * | services chip tapped during the debounce     | off     | none  | kept             | US            | page 1, query cleared   |
+ * | Retry on a browse error during the debounce  | off     | none  | kept             | US            | search runs at once     |
  *
  * Returning from another tab is not a transition here: navigation keeps this ViewModel, so the screen is whatever the
  * last row it went through left, and the region row is what covers a region changed in Settings meanwhile.
@@ -75,6 +83,9 @@ class DiscoverTransitionsTest {
         /** Holds Discover's popular-titles requests until completed or cleared; only a load still running waits on it. */
         var discoverGate: CompletableDeferred<Unit>? = null
         var discoverFails = false
+
+        /** Discover's own popular-titles requests (no genre), so a row can tell a reload from a refusal. */
+        var discoverCalls = 0
         var searchFails = false
 
         /** Holds a browse's later pages until completed. */
@@ -86,7 +97,8 @@ class DiscoverTransitionsTest {
             searchResult = { page ->
                 if (knobs.searchFails) Result.failure(IllegalStateException("offline")) else Result.success(PagedResult(listOf(FOUND), page, page))
             },
-            discoverResult = { type, page, _ ->
+            discoverResult = { type, page, genreId ->
+                if (genreId == null) knobs.discoverCalls++
                 if (knobs.discoverFails) Result.failure(IllegalStateException("offline")) else Result.success(PagedResult(listOf(popular(type)), page, page))
             },
             discoverGate = { _, genreId -> if (genreId == null) knobs.discoverGate?.await() },
@@ -109,6 +121,7 @@ class DiscoverTransitionsTest {
         val shelves: Boolean = true,
         val shelfRegion: String? = "US",
         val browse: List<String>? = null,
+        val query: String = "",
     )
 
     private class Row(val name: String, val arrange: Knobs.() -> Unit = {}, val act: suspend TestScope.(Grid) -> Unit, val expect: Expect)
@@ -182,7 +195,68 @@ class DiscoverTransitionsTest {
             g.vm.onQueryChange("dune")
             g.settings.region.value = "ES"
             advanceTimeBy(400)
-        }, expect = Expect(mode = SearchMode.SEARCH_RESULTS, shelfRegion = "ES")),
+        }, expect = Expect(mode = SearchMode.SEARCH_RESULTS, shelfRegion = "ES", query = "dune")),
+        Row("typed in a service browse then back during the debounce then refresh", act = { g ->
+            g.vm.selectServices(MediaType.MOVIE)
+            advanceUntilIdle()
+            g.vm.onQueryChange("dune")
+            advanceTimeBy(100)
+            g.vm.clearGenre()
+            advanceUntilIdle()
+            assertEquals("", g.vm.state.value.query, "Back drops the query whose search it cancelled")
+            val before = g.repo.knobs.discoverCalls
+            g.vm.refresh()
+            advanceUntilIdle()
+            assertTrue(g.repo.knobs.discoverCalls > before, "Refresh is not refused after Back")
+        }, expect = Expect()),
+        Row("typed in a genre browse then back during the debounce then a muting change", act = { g ->
+            g.vm.selectGenre(ACTION, MediaType.MOVIE)
+            advanceUntilIdle()
+            g.vm.onQueryChange("dune")
+            advanceTimeBy(100)
+            g.vm.clearGenre()
+            advanceUntilIdle()
+            val before = g.repo.knobs.discoverCalls
+            g.settings.configured.value = MutedGenres(setOf(GenreKey(MediaType.MOVIE, "27")))
+            advanceUntilIdle()
+            assertTrue(g.repo.knobs.discoverCalls > before, "the automatic reload is not refused after Back")
+        }, expect = Expect()),
+        Row("genre tapped during the cold load then back", arrange = { discoverGate = CompletableDeferred() }, act = { g ->
+            g.vm.selectGenre(ACTION, MediaType.MOVIE)
+            advanceUntilIdle()
+            g.repo.knobs.discoverGate = null
+            g.vm.clearGenre()
+        }, expect = Expect()),
+        Row("services tapped during the cold load then back", arrange = { discoverGate = CompletableDeferred() }, act = { g ->
+            g.vm.selectServices(MediaType.MOVIE)
+            advanceUntilIdle()
+            g.repo.knobs.discoverGate = null
+            g.vm.clearGenre()
+        }, expect = Expect()),
+        Row("genre chip tapped during the debounce", act = { g ->
+            g.vm.onQueryChange("dune")
+            advanceTimeBy(100)
+            g.vm.selectGenre(ACTION, MediaType.MOVIE)
+            advanceUntilIdle()
+            assertTrue(g.vm.state.value.results.isEmpty(), "the dropped query's search never runs")
+        }, expect = Expect(mode = SearchMode.GENRE_BROWSE)),
+        Row("services chip tapped during the debounce", act = { g ->
+            g.vm.onQueryChange("dune")
+            advanceTimeBy(100)
+            g.vm.selectServices(MediaType.MOVIE)
+            advanceUntilIdle()
+            assertTrue(g.vm.state.value.results.isEmpty(), "the dropped query's search never runs")
+        }, expect = Expect(mode = SearchMode.SERVICE_BROWSE, browse = listOf("US movie p1"))),
+        Row("retry on a browse error during the debounce", act = { g ->
+            g.repo.knobs.discoverFails = true
+            g.vm.selectGenre(ACTION, MediaType.MOVIE)
+            advanceUntilIdle()
+            assertTrue(g.vm.state.value.error != null, "the browse failed")
+            g.repo.knobs.discoverFails = false
+            g.vm.onQueryChange("dune")
+            advanceTimeBy(100)
+            g.vm.retry()
+        }, expect = Expect(mode = SearchMode.SEARCH_RESULTS, query = "dune")),
     )
 
     @Test
@@ -202,6 +276,7 @@ class DiscoverTransitionsTest {
             val s = vm.state.value
             val e = row.expect
             assertEquals(e.mode, s.mode, "${row.name}: mode")
+            assertEquals(e.query, s.query, "${row.name}: query")
             assertFalse(s.loading, "${row.name}: loading must be off")
             assertFalse(s.loadingMore, "${row.name}: loadingMore must be off")
             assertNull(s.error, "${row.name}: no error")
@@ -271,6 +346,7 @@ class DiscoverTransitionsTest {
     private companion object {
         val NETFLIX = TasteItem(TasteKind.SERVICE, "8", "Netflix")
         val FOUND = MediaSummary(MediaId.tmdbMovie("900"), "Dune")
+        val ACTION = Genre("28", "Action")
 
         fun popular(type: MediaType) = MediaSummary(MediaId(SourceId.TMDB, type, "100"), "Popular $type")
 
