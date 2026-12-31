@@ -635,13 +635,18 @@ belong to the device, not to one account, and a merge back into an account this
 device pushed to before finds its copy at one of them. The set keeps the
 newest eight, and that is an accepted limit (#2050): an account this device
 last pushed to more than eight seed pushes ago reads as having supplied its
-region. An account copy holding the seed at any recorded stamp,
-or at the stamp being sent, is this device's own; a theme edit since then
-does not turn the seed into a choice, and a copy at an equal stamp holding
-another region is the account's. Another limit is accepted, because the wire
-carries no provenance: once another device has pulled the uploaded seed and
-pushed the group again, its copy has a stamp this device never sent, and its
-region is the account's (as an older device's untouched `US` is). While the
+region. An account copy holding the seed at a recorded stamp is this
+device's own, and only then: a theme edit since then does not turn the seed
+into a choice, a copy at an equal stamp holding another region is the
+account's, and so is a copy holding the seed at a stamp no send recorded, even
+the stamp being sent. Equal stamps prove nothing on their own: every legacy
+restore writes the fixed stamp `1`, so two devices reach it independently.
+Two limits are accepted, because the wire carries no provenance (#2050). Once
+another device has pulled the uploaded seed and pushed the group again, its
+copy has a stamp this device never sent, and its region is the account's (as
+an older device's untouched `US` is). And a send that failed is still
+recorded, since it may have landed, so an independent copy holding the same
+region at that very stamp reads as this device's. While the
 row exists, every value-derived mask leaves the region bit out, so
 owner adoption never offers the seed over the account's region, and a legacy
 restore fills the region as it fills `US`. The group stamp cannot carry this:
@@ -655,8 +660,9 @@ uploads, theme-only edits after one, lost acknowledgements, sends that fail
 once or twice before a retry lands (after a newer edit, after a lost
 acknowledgement, across an app restart, before an account change), a merge
 back into an account pushed to before, account
-copies older, equal and newer, resync everything and an account change either
-way.
+copies older, equal and newer, stamp collisions (the legacy stamp `1`, a group
+stamped `0`, an unsent copy at the read's own stamp), resync everything and an
+account change either way.
 
 One cost is accepted: an unsent edit to one member is replaced by an account
 group that is newer than it, because the group is one row with one stamp.

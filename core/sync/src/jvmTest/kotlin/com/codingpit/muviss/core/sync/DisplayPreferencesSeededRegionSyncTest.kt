@@ -127,28 +127,32 @@ class DisplayPreferencesSeededRegionSyncTest {
         val device = device()
         device.seedRegion("ES")
         device.setTheme("DARK", at = 200)
-        server.seed(
-            "display_preferences",
-            ACCOUNT,
-            buildJsonObject {
-                put("theme", "DARK")
-                put("language", "")
-                put("region", "ES")
-                put("animations_enabled", true)
-                put("triage_deck_animations", true)
-                put("tick_animations", true)
-                put("triage_control_scheme", "FOUR_WAY")
-                put("triage_snooze_period", "ONE_WEEK")
-                put("triage_snooze_placement", "MIXED_IN")
-                put("muted_genres_in_search", false)
-                put("updated_at_epoch_ms", 200)
-            },
-        )
+        device.sync()
+        // The acknowledgement is lost: the group is dirty again at the stamp it sent, which the send recorded first.
+        device.database.transaction {
+            device.database.appSettingsQueries.markDisplayPreferencesMembersIfStamped()
+            device.database.appSettingsQueries.markDisplayPreferencesDirtyIfStamped()
+        }
 
         device.sync()
 
         assertFalse(device.settings().displayPreferencesDirty)
         assertTrue(device.regionSeeded(), "the account's copy was this device's own seed, which vouches for nothing")
+    }
+
+    /** The mirror: a copy this device never sent is the account's, even at the read's own stamp and region (#1304). */
+    @Test
+    fun `an account copy at the read's stamp that this device never sent ends the seed`() = runTest {
+        val device = device()
+        device.seedRegion("ES")
+        device.setTheme("DARK", at = 200)
+        seedAccountRegion("ES", at = 200)
+
+        device.sync()
+
+        assertFalse(device.settings().displayPreferencesDirty)
+        assertEquals("ES", device.settings().region)
+        assertFalse(device.regionSeeded(), "the account supplied ES; no send of this device's carried stamp 200")
     }
 
     @Test

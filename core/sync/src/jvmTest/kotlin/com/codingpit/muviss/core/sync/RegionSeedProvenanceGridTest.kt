@@ -80,6 +80,30 @@ class RegionSeedProvenanceGridTest {
             repeat(times) { assertIs<SyncOutcome.Failed>(device.sync()) }
         }
 
+        /**
+         * What a restore writes when it keeps the seed but changes another preference at [at]: a legacy file on `US`
+         * with a theme of its own is written at `DisplayPreferencesRestorer.LEGACY_RESTORE_STAMP`, the fixed stamp `1`
+         * every legacy restore uses, so two devices can reach it independently. `:core:sync` cannot call the
+         * restorer; this is its `writeGroup`.
+         */
+        suspend fun restoreKeepingSeed(theme: String, at: Long = LEGACY_RESTORE_STAMP, region: String = "ES") {
+            device.database.appSettingsQueries.restoreDisplayPreferences(
+                theme = theme,
+                language = "",
+                region = region,
+                animationsEnabled = true,
+                triageDeckAnimations = true,
+                tickAnimations = true,
+                triageControlScheme = "FOUR_WAY",
+                triageSnoozePeriod = "ONE_WEEK",
+                triageSnoozePlacement = "MIXED_IN",
+                mutedGenresInSearch = false,
+                stampEpochMs = at,
+                isDirty = true,
+                regionSupplied = false,
+            ).await()
+        }
+
         /** The app is killed and started again: a new engine over the same database. */
         fun restart() = device.restart()
 
@@ -215,6 +239,60 @@ class RegionSeedProvenanceGridTest {
             theme("DARK", at = 200)
             syncWithFailedPush()
             accountGroup("FR", at = 200)
+            sync()
+        },
+        // Stamp collisions (#1304, round 5): a stamp is this device's upload only when a send of the seed recorded it.
+        // Equal stamps alone prove nothing, and the legacy restore's fixed stamp makes them common.
+        Cell("an account region at the legacy restore stamp that this device never sent is the account's", region = "ES", accountRegion = "ES", seeded = false) {
+            accountGroup("ES", at = LEGACY_RESTORE_STAMP)
+            seed()
+            restoreKeepingSeed("DARK")
+            sync()
+        },
+        Cell("an account region at the read's stamp that this device never sent is the account's", region = "ES", accountRegion = "ES", seeded = false) {
+            accountGroup("ES", at = 200)
+            seed()
+            theme("DARK", at = 200)
+            sync()
+        },
+        Cell("an upload at the legacy restore stamp keeps the seed a seed", region = "ES", accountRegion = "ES", seeded = true) {
+            seed()
+            restoreKeepingSeed("DARK")
+            sync()
+        },
+        Cell("a lost acknowledgement of an upload at the legacy restore stamp keeps the seed a seed", region = "ES", accountRegion = "ES", seeded = true) {
+            seed()
+            restoreKeepingSeed("DARK")
+            sync()
+            loseAcknowledgement()
+            sync()
+        },
+        Cell("an upload at the legacy restore stamp, then a theme edit, keeps the seed a seed", region = "ES", accountRegion = "ES", seeded = true) {
+            seed()
+            restoreKeepingSeed("DARK")
+            sync()
+            theme("LIGHT", at = 300)
+            sync()
+        },
+        Cell("a group stamped 0 takes the account's copy and ends the seed", region = "FR", accountRegion = "FR", seeded = false) {
+            accountGroup("FR", at = 100)
+            seed()
+            restoreKeepingSeed("DARK", at = 0L)
+            sync()
+        },
+        Cell("a group stamped 0 with no account copy uploads the seed and keeps it a seed", region = "ES", accountRegion = "ES", seeded = true) {
+            seed()
+            restoreKeepingSeed("DARK", at = 0L)
+            sync()
+        },
+        // Accepted (docs/SYNC.md, #2050): a send that may have landed is recorded before it goes, so a send that failed
+        // leaves its stamp recorded, and an independent copy of the same region at that very stamp reads as this
+        // device's. Telling them apart needs the sender on the wire.
+        Cell("a failed send at the legacy restore stamp claims an independent equal region at it", region = "ES", accountRegion = "ES", seeded = true) {
+            seed()
+            restoreKeepingSeed("DARK")
+            syncWithFailedPush()
+            accountGroup("ES", at = LEGACY_RESTORE_STAMP)
             sync()
         },
         // The account supplies a region.
@@ -405,6 +483,9 @@ class RegionSeedProvenanceGridTest {
     private companion object {
         const val ALICE = "alice"
         const val BOB = "bob"
+
+        // `DisplayPreferencesRestorer.LEGACY_RESTORE_STAMP`, out of reach from `:core:sync`.
+        const val LEGACY_RESTORE_STAMP = 1L
 
         // `recordRegionSeedUpload` keeps the newest eight.
         const val MAX_UPLOAD_RECORDS = 8

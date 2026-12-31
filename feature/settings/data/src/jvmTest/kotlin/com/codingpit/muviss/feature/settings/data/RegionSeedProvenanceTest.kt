@@ -69,16 +69,23 @@ class RegionSeedProvenanceTest {
 
     private enum class Start { SEEDED, CHOSEN }
 
-    /** Who writes the region, and what the marker is after it, given where it started and the value it wrote. */
-    private enum class Writer(val after: (start: Start, region: String) -> Boolean) {
+    /**
+     * Who writes the region, what the marker is after it, given where it started and the value it wrote, and whether
+     * the seed's recorded upload ([RECORDED_UPLOAD]) is still there: only a writer that keeps the existing seed keeps
+     * it. [DELETE_ALL_DATA] seeds the row again, but a fresh install has sent nothing, so its records are gone.
+     */
+    private enum class Writer(val after: (start: Start, region: String) -> Boolean, val keepsUploads: (start: Start) -> Boolean = { false }) {
         SETTER({ _, _ -> false }),
         STAMPED_RESTORE_WINS({ _, _ -> false }),
-        STAMPED_RESTORE_LOSES({ start, _ -> start == Start.SEEDED }),
+        STAMPED_RESTORE_LOSES({ start, _ -> start == Start.SEEDED }, { it == Start.SEEDED }),
+        STAMPED_RESTORE_TIES({ start, _ -> start == Start.SEEDED }, { it == Start.SEEDED }),
+        STAMPED_RESTORE_AT_RECORDED_STAMP({ _, _ -> false }),
         LEGACY_RESTORE({ _, _ -> false }),
-        LEGACY_RESTORE_OF_US({ start, _ -> start == Start.SEEDED }),
+        LEGACY_RESTORE_OF_US({ start, _ -> start == Start.SEEDED }, { it == Start.SEEDED }),
         CLEAN_PULL({ _, _ -> false }),
-        OTHER_PREFERENCE({ start, _ -> start == Start.SEEDED }),
-        ENSURE_ROW_AGAIN({ start, _ -> start == Start.SEEDED }),
+        CLEAN_PULL_AT_RECORDED_STAMP({ _, _ -> false }),
+        OTHER_PREFERENCE({ start, _ -> start == Start.SEEDED }, { it == Start.SEEDED }),
+        ENSURE_ROW_AGAIN({ start, _ -> start == Start.SEEDED }, { it == Start.SEEDED }),
         RESET({ _, _ -> false }),
         DELETE_ALL_DATA({ _, region -> region != "US" }),
     }
@@ -86,7 +93,7 @@ class RegionSeedProvenanceTest {
     private suspend fun start(database: MuvissDatabase, start: Start) {
         database.appSettingsQueries.ensureRowForRegion("ES").await()
         // An upload of the seed already recorded: every writer that ends the seed must end its uploads with it.
-        database.appSettingsQueries.recordRegionSeedUpload(pushedAtEpochMs = 20L, region = "ES").await()
+        database.appSettingsQueries.recordRegionSeedUpload(pushedAtEpochMs = RECORDED_UPLOAD, region = "ES").await()
         if (start == Start.CHOSEN) database.appSettingsQueries.updateRegionStamped("ES", 50L).await()
     }
 
@@ -105,6 +112,15 @@ class RegionSeedProvenanceTest {
                 restorer(database).restore(backupWithRegion(region, stamp = 300L))
             }
 
+            // A backup stamped exactly like the local group: ties keep local, so nothing is written.
+            Writer.STAMPED_RESTORE_TIES -> {
+                queries.updateThemeStamped("DARK", 300L).await()
+                restorer(database).restore(backupWithRegion(region, stamp = 300L))
+            }
+
+            // A recorded upload's stamp vouches for nothing outside the engine's merge: a backup carrying it is a choice.
+            Writer.STAMPED_RESTORE_AT_RECORDED_STAMP -> restorer(database).restore(backupWithRegion(region, stamp = RECORDED_UPLOAD))
+
             Writer.LEGACY_RESTORE -> restorer(database).restore(backupWithRegion(region, stamp = null))
 
             Writer.LEGACY_RESTORE_OF_US -> restorer(database).restore(backupWithRegion("US", stamp = null))
@@ -122,6 +138,23 @@ class RegionSeedProvenanceTest {
                 triageSnoozePlacement = "MIXED_IN",
                 mutedGenresInSearch = false,
                 stampEpochMs = 300L,
+                isDirty = false,
+                regionSupplied = true,
+            ).await()
+
+            // The account's group pulled at the recorded upload's stamp: a pull supplies its region whatever the stamp.
+            Writer.CLEAN_PULL_AT_RECORDED_STAMP -> queries.restoreDisplayPreferences(
+                theme = "SYSTEM",
+                language = "",
+                region = region,
+                animationsEnabled = true,
+                triageDeckAnimations = true,
+                tickAnimations = true,
+                triageControlScheme = "FOUR_WAY",
+                triageSnoozePeriod = "ONE_WEEK",
+                triageSnoozePlacement = "MIXED_IN",
+                mutedGenresInSearch = false,
+                stampEpochMs = RECORDED_UPLOAD,
                 isDirty = false,
                 regionSupplied = true,
             ).await()
@@ -166,7 +199,7 @@ class RegionSeedProvenanceTest {
                     assertEquals(writer.after(start, region), seeded, "marker after $case")
                     assertFalse(seeded && regionAfter == "US", "a seed is never US ($case)")
                     val uploads = seedUploads(database)
-                    assertTrue(seeded || uploads.isEmpty(), "uploads outlive the seed after $case: $uploads")
+                    assertEquals(if (writer.keepsUploads(start)) listOf(RECORDED_UPLOAD) else emptyList(), uploads, "uploads after $case")
 
                     restorer(database).restore(backupWithRegion("FR", stamp = null))
 
@@ -208,5 +241,8 @@ class RegionSeedProvenanceTest {
 
     private companion object {
         const val REGION_MEMBER = 4L
+
+        /** The stamp of the seed upload every case starts with. */
+        const val RECORDED_UPLOAD = 20L
     }
 }
