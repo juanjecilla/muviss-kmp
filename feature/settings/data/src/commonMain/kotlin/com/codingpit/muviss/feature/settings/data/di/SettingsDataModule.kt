@@ -96,6 +96,8 @@ import org.koin.dsl.module
 val settingsDataModule: Module = module {
     single { get<MuvissDatabase>().appSettingsQueries }
     single<SettingsRepository> {
+        // Resolved now, not inside the lambda: a collector still running after Koin closed would call it and throw.
+        val newRowRegion = get<NewRowRegionSource>()
         SqlDelightSettingsRepository(
             get(),
             ExportQueries(get<MuvissDatabase>()),
@@ -104,7 +106,7 @@ val settingsDataModule: Module = module {
             get(),
             get<MuvissDatabase>(),
             get(),
-            { get<NewRowRegionSource>().region() },
+            { newRowRegion.region() },
         )
     }
     single { DeviceBackupWrites(get()) }
@@ -123,7 +125,9 @@ val settingsDataModule: Module = module {
     single<BackupRestorer> { SqlDelightBackupRestorer(get(), get(), get()) }
     single<NewRowRegionSource> { NewRowRegion(get()) }
     single<LocalDataEraser> {
-        SqlDelightLocalDataEraser(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), newRowRegion = { get<NewRowRegionSource>().region() })
+        // Resolved now, not inside the lambda: a collector still running after Koin closed would call it and throw.
+        val newRowRegion = get<NewRowRegionSource>()
+        SqlDelightLocalDataEraser(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), newRowRegion = { newRowRegion.region() })
     }
     single<TmdbKeyApi> { OwnTmdbKeySettings(get()) }
     single<TasteProfileRepository> { SqlDelightTasteProfileRepository(get<MuvissDatabase>().tasteProfileQueries, get(), get()) }
