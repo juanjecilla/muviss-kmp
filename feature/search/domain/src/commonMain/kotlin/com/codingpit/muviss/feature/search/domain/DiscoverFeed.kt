@@ -208,14 +208,23 @@ class DiscoverFeed(
      * that fails the stored page (if any) is kept. A genre with neither contributes nothing. With [forced] (an explicit
      * Refresh, #974) every genre is asked, whatever its copy's age, so a cancelled run's replacement still asks. The
      * failures are reported in [TasteRefresh.failed], so the next reconnection can ask again; they never show as an error.
+     * The genres in [mustAsk] are the ones a previous run owes (their request failed): each is asked whatever its copy's
+     * age, as [forced] does for all of them, so a failed Refresh inside the TTL is retried on reconnection (#406).
      */
-    suspend fun tastePicks(run: DiscoverRun, genres: List<GenreKey>, muted: MutedGenres, forced: Boolean = false): TasteRefresh {
+    suspend fun tastePicks(
+        run: DiscoverRun,
+        genres: List<GenreKey>,
+        muted: MutedGenres,
+        forced: Boolean = false,
+        mustAsk: Set<GenreKey> = emptySet(),
+    ): TasteRefresh {
         val picks = mutableListOf<MediaSummary>()
         val failed = mutableSetOf<GenreKey>()
         for (genre in genres) {
             val now = run.startedAtEpochMs
             val stored = cache.tasteGenre(genre, run.language)
-            if (!forced && stored != null && now - stored.fetchedAtEpochMs <= TTL_MS) {
+            val owed = forced || genre in mustAsk
+            if (!owed && stored != null && now - stored.fetchedAtEpochMs <= TTL_MS) {
                 picks += stored.value.items
                 continue
             }

@@ -15,6 +15,7 @@ import com.codingpit.muviss.feature.collection.api.CollectionSummary
 import com.codingpit.muviss.feature.collection.api.ForYouSeeding
 import com.codingpit.muviss.feature.search.domain.DiscoverFeed
 import com.codingpit.muviss.feature.search.domain.DiscoverMediaUseCase
+import com.codingpit.muviss.feature.search.domain.DiscoverRun
 import com.codingpit.muviss.feature.search.domain.DiscoverSnapshot
 import com.codingpit.muviss.feature.search.domain.ForYouAnswer
 import com.codingpit.muviss.feature.search.domain.GenresUseCase
@@ -214,10 +215,11 @@ class SearchViewModel(
     private var forYouOwed: Set<MediaId> = emptySet()
 
     /**
-     * The last taste request that failed, for a genre whose page is now missing or stale. Like [forYouOwed] it earns a
-     * silent retry on reconnection, with no banner: the picks are an addition, and offline they must not look like an error (#406).
+     * The liked genres whose last taste request failed. Like [forYouOwed] they are owed until they answer, whatever the
+     * age of their stored page, so a failed Refresh inside the TTL is still asked again; and they earn a silent retry on
+     * reconnection, with no banner: the picks are an addition, and offline they must not look like an error (#406).
      */
-    private var forYouTasteOwed = false
+    private var forYouTasteOwed: Set<GenreKey> = emptySet()
 
     /**
      * Discover's last refresh failed where the person must be told: it was past its TTL, or the person asked for it,
@@ -317,7 +319,7 @@ class SearchViewModel(
                 reconnections++
                 if (showsFailure()) reload() else reconnectedBeforeFailure = true
                 // A seed still owed (its request failed) is asked again now, whatever its copy's age (#924).
-                if (forYouOwed.isNotEmpty() || forYouTasteOwed) forYouAgain.update { it + 1 }
+                if (forYouOwed.isNotEmpty() || forYouTasteOwed.isNotEmpty()) forYouAgain.update { it + 1 }
             }
             .launchInReporting(viewModelScope)
         // A reconnection can land while a request is still in flight and fail
@@ -714,16 +716,14 @@ class SearchViewModel(
             publishBanner()
             if (picksToAsk.isEmpty()) {
                 tasteRetriesAnswered = retries
-                forYouTasteOwed = false
+                forYouTasteOwed = emptySet()
                 emit(emptyList())
                 return
             }
             // The stored taste pages show first; the fresh ones replace them when their requests settle.
-            emit(shown(emptyList(), discoverFeed.storedTastePicks(discoverFeed.startRun(), picksToAsk)))
-            val taste = discoverFeed.tastePicks(discoverFeed.startRun(), picksToAsk, muted, tasteForced)
-            tasteRetriesAnswered = retries
-            forYouTasteOwed = taste.failed.isNotEmpty()
-            emit(shown(emptyList(), taste.picks))
+            val run = discoverFeed.startRun()
+            emitWhileAsking(shown(emptyList(), discoverFeed.storedTastePicks(run, picksToAsk)))
+            emitTastePicks(TasteAsk(run, picksToAsk, muted, tasteForced, retries, reconnectsAtStart)) { picks -> shown(emptyList(), picks) }
             return
         }
 
@@ -747,14 +747,43 @@ class SearchViewModel(
             else -> forYouBanner
         }
         publishBanner()
-        // The library's answers are ready now; the taste picks join when their requests settle, not before (#406).
-        emit(shown(refresh.answers, emptyList()))
-        val taste = discoverFeed.tastePicks(run.run, picksToAsk, muted, tasteForced)
-        tasteRetriesAnswered = retries
-        forYouTasteOwed = taste.failed.isNotEmpty()
-        emit(shown(refresh.answers, taste.picks))
-        // A reconnection that landed while the request was in flight found it still failing: ask once more, as Discover does (#249, #924).
-        if ((forYouOwed.isNotEmpty() || forYouTasteOwed) && reconnections != reconnectsAtStart) forYouAgain.update { it + 1 }
+        // The library's answers are ready now, beside the stored taste pages already on screen; the fresh taste picks
+        // replace those when their requests settle (#406).
+        emitWhileAsking(shown(refresh.answers, cachedPicks))
+        emitTastePicks(TasteAsk(run.run, picksToAsk, muted, tasteForced, retries, reconnectsAtStart)) { picks -> shown(refresh.answers, picks) }
+    }
+
+    /**
+     * A list shown while the taste requests are still pending. Every emission clears [SearchUiState.forYouLoading], so an
+     * empty one would end the placeholder with an answer still to come; it is skipped, and the settled list is always
+     * emitted, empty or not (#406).
+     */
+    private suspend fun FlowCollector<List<MediaSummary>>.emitWhileAsking(list: List<MediaSummary>) {
+        if (list.isNotEmpty()) emit(list)
+    }
+
+    /** What one For you run asks of the taste picks (#406), and what it read when it started: its Retry and the reconnections. */
+    private class TasteAsk(
+        val run: DiscoverRun,
+        val genres: List<GenreKey>,
+        val muted: MutedGenres,
+        val forced: Boolean,
+        val retries: Int,
+        val reconnectsAtStart: Int,
+    )
+
+    /**
+     * Asks for the taste picks and emits the settled list, the same way whether or not the library has seeds (#406). A
+     * genre still owed by an earlier failure is asked whatever its page's age, and each settles its own mark only once
+     * the requests return, so a cancelled run keeps them. A reconnection that landed while a request was in flight found
+     * it still failing: the run asks once more, as Discover does (#249, #924).
+     */
+    private suspend fun FlowCollector<List<MediaSummary>>.emitTastePicks(ask: TasteAsk, shown: (List<MediaSummary>) -> List<MediaSummary>) {
+        val taste = discoverFeed.tastePicks(ask.run, ask.genres, ask.muted, ask.forced, mustAsk = forYouTasteOwed.intersect(ask.genres.toSet()))
+        tasteRetriesAnswered = ask.retries
+        forYouTasteOwed = taste.failed
+        emit(shown(taste.picks))
+        if ((forYouOwed.isNotEmpty() || forYouTasteOwed.isNotEmpty()) && reconnections != ask.reconnectsAtStart) forYouAgain.update { it + 1 }
     }
 
     private companion object {

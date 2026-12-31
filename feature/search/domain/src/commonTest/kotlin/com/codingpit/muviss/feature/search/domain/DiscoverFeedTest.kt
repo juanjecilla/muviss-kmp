@@ -273,6 +273,23 @@ class DiscoverFeedTest {
         assertEquals(listOf(movie("a2").id), feed.tastePicks(feed.startRun(), listOf(genre), MutedGenres.NONE, forced = true).picks.map { it.id })
     }
 
+    /** #406: a genre a previous run owes is asked inside the TTL; a genre that answered keeps its stored page. */
+    @Test
+    fun an_owed_taste_genre_is_asked_inside_the_ttl_and_the_others_read_their_copy() = runTest {
+        val owed = GenreKey(MediaType.MOVIE, "28")
+        val answered = GenreKey(MediaType.MOVIE, "35")
+        repository.genrePages = mapOf("28" to page(1, 1, movie("a1")), "35" to page(1, 1, movie("c1")))
+        feed.tastePicks(feed.startRun(), listOf(owed, answered), MutedGenres.NONE)
+        clock.now += 1
+        repository.genrePages = mapOf("28" to page(1, 1, movie("a2")), "35" to page(1, 1, movie("c2")))
+        repository.genreRequests.clear()
+
+        val refresh = feed.tastePicks(feed.startRun(), listOf(owed, answered), MutedGenres.NONE, mustAsk = setOf(owed))
+
+        assertEquals(listOf(movie("a2").id, movie("c1").id), refresh.picks.map { it.id })
+        assertEquals(1, repository.genreRequests.size, "only the owed genre is asked")
+    }
+
     /** #406: a failed genre is named so the next reconnection can ask again, and its stored page still stands in the picks. */
     @Test
     fun a_failed_taste_request_is_reported_and_keeps_its_stored_page() = runTest {
