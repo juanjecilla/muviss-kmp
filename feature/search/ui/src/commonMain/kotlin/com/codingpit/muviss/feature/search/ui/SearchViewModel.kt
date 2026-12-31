@@ -717,8 +717,9 @@ class SearchViewModel(
      * | 1+    | none          | settled, when a seed copy exists                   | pending           | settled            |
      * | 1+    | some          | pending, when a seed copy or a genre page exists   | pending           | settled            |
      *
-     * With no copy at all, step 1 publishes nothing: a new seed set was already cleared by the inputs' `onEach`, and the
-     * same set keeps its titles until an answer lands. A cancelled run (newer inputs) publishes nothing more.
+     * A seedless run always publishes its step 1, empty or not. A seeded run with no copy at all publishes nothing at step
+     * 1: a new seed set was already cleared by the inputs' `onEach`, and the same set keeps its titles until an answer
+     * lands. A cancelled run (newer inputs) publishes nothing more.
      *
      * The debts, written only once the requests they cover have returned, so a cancelled run leaves them alone:
      *
