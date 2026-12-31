@@ -147,6 +147,12 @@ internal class TestDevice(
         engine = newEngine()
     }
 
+    /** A process restart with the same person signed in: a fresh engine and backend over the same database. */
+    fun restart() {
+        backend = newBackend()
+        engine = newEngine()
+    }
+
     suspend fun sync(): SyncOutcome = engine.syncNow()
 
     // --- local writes, as the repositories would leave them ---------------

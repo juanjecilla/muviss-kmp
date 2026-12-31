@@ -244,7 +244,8 @@ VALUES (0, 'SYSTEM', '', 'US', 0);
 -- (`updateRegionStamped`, `restoreDisplayPreferences` for a pull or a restore that takes the file's
 -- region, `markDisplayPreferencesPushed` for the account's region, `resetDisplayPreferences`). `NewRowSeedingDriver`
 -- runs the same two statements; keep them in step. The flag is written first, and only when no row exists yet. Its
--- `seq` starts at 1 and later holds the stamp of the seed's last upload (`selectRegionSeedUploadedAt`).
+-- `seq` is always 1; the seed's uploads are recorded beside it, one row each (`recordRegionSeedUpload`), and every
+-- write that removes the flag removes them with it.
 ensureRowForRegion {
 INSERT OR REPLACE INTO syncCursor(tableName, seq)
 SELECT '_regionSeeded', 1 WHERE :region <> 'US' AND NOT EXISTS (SELECT 1 FROM appSettings WHERE id = 0);
@@ -256,20 +257,34 @@ VALUES (0, 'SYSTEM', '', :region, 0);
 selectRegionSeeded:
 SELECT EXISTS (SELECT 1 FROM syncCursor WHERE tableName = '_regionSeeded') AS seeded;
 
--- The row's `seq` is the group stamp of this device's last push that sent the seed itself (#1304), or 1 before any
--- did: the account's copy at that stamp holding the seed is this device's own upload coming back, not a region the
--- account supplied, however many other preferences moved the stamp since. It goes with the row, so every write
--- that ends the seed ends it too. Empty while the region is no seed or no push has sent it yet.
-selectRegionSeedUploadedAt:
-SELECT seq FROM syncCursor WHERE tableName = '_regionSeeded' AND seq <> 1;
+-- The group stamps of this device's pushes that sent the seed itself (#1304), one reserved row each,
+-- '_regionSeedSent:<stamp>' with `seq` the stamp: the account's copy holding the seed at any of them is this device's
+-- own upload coming back, not a region the account supplied, however many other preferences moved the stamp since.
+-- A set, not one stamp: a push that fails, or lands with its acknowledgement lost, must never replace the record of
+-- an earlier one that landed. Empty while the region is no seed or no push has sent it yet.
+selectRegionSeedUploads:
+SELECT seq FROM syncCursor
+WHERE tableName GLOB '_regionSeedSent:*' AND EXISTS (SELECT 1 FROM syncCursor WHERE tableName = '_regionSeeded');
 
 -- Run just before a push that sends the seed (no account copy, or the account's copy is this device's own upload):
 -- before, not on the acknowledgement, so a push that lands but whose acknowledgement is lost still counts as this
--- device's. A push the account refuses leaves a stamp that nothing on the account carries, which matches nothing.
--- Only while the region is still the seed it sends.
-recordRegionSeedUpload:
-UPDATE syncCursor SET seq = :pushedAtEpochMs
+-- device's. It only adds: a push the account refuses leaves a stamp that nothing on the account carries, which
+-- matches nothing, and the stamps recorded before it stay. A retry at the same stamp adds nothing. Only while the
+-- region is still the seed it sends.
+--
+-- The set keeps the newest eight and no other rule drops one. A landed push does not retire the older stamps: they
+-- are the device's, not one account's, and a merge back into an account this device pushed to before finds its
+-- copy at one of them. The cost, accepted (#2050): an account last pushed to more than eight seed pushes ago reads
+-- as having supplied its region.
+recordRegionSeedUpload {
+INSERT OR IGNORE INTO syncCursor(tableName, seq)
+-- Read off the flag's own row, so nothing is recorded without it; `seq * 0 +` only types the stamp as an integer.
+SELECT '_regionSeedSent:' || (seq * 0 + :pushedAtEpochMs), seq * 0 + :pushedAtEpochMs FROM syncCursor
 WHERE tableName = '_regionSeeded' AND EXISTS (SELECT 1 FROM appSettings WHERE id = 0 AND region = :region);
+DELETE FROM syncCursor WHERE tableName GLOB '_regionSeedSent:*' AND seq NOT IN (
+    SELECT seq FROM syncCursor WHERE tableName GLOB '_regionSeedSent:*' ORDER BY seq DESC LIMIT 8
+);
+}
 
 updateTheme:
 UPDATE appSettings SET theme = :theme WHERE id = 0;
@@ -570,7 +585,7 @@ SELECT '_displayPreferencesDirtyMembers', (CASE WHEN displayPreferencesDirty = 1
 FROM appSettings WHERE id = 0;
 UPDATE appSettings SET region = :region, displayPreferencesUpdatedAtEpochMs = max(:nowEpochMs, coalesce(displayPreferencesUpdatedAtEpochMs, 0) + 1), displayPreferencesDirty = 1 WHERE id = 0;
 -- A choice, even of the seeded value: the region is no longer the device's seed (#1304).
-DELETE FROM syncCursor WHERE tableName = '_regionSeeded';
+DELETE FROM syncCursor WHERE (tableName = '_regionSeeded' OR tableName GLOB '_regionSeedSent:*');
 }
 
 updateAnimationsEnabledStamped {
@@ -768,7 +783,7 @@ FROM appSettings WHERE id = 0;
 -- restore, a legacy restore that took the file's region), and a dirty one marks the region changed even when its
 -- value did not move, because the derived mask leaves a seeded region out. One a legacy restore merely kept stays a
 -- seed; a region this write changes is never one.
-DELETE FROM syncCursor WHERE tableName = '_regionSeeded' AND (:regionSupplied OR EXISTS (SELECT 1 FROM appSettings WHERE id = 0 AND region <> :region));
+DELETE FROM syncCursor WHERE (tableName = '_regionSeeded' OR tableName GLOB '_regionSeedSent:*') AND (:regionSupplied OR EXISTS (SELECT 1 FROM appSettings WHERE id = 0 AND region <> :region));
 UPDATE appSettings
 SET theme = :theme,
     language = :language,
@@ -896,11 +911,11 @@ WHERE id = 0
   AND triageSnoozePlacement = :readTriageSnoozePlacement
   AND mutedGenresInSearch = :readMutedGenresInSearch;
 -- The account's region, taken over the seed, is no longer the device's seed (#1304), even when it equals the seed:
--- `:regionFromAccount` says the account had a copy that is not this device's own upload of the seed
--- (`selectRegionSeedUploadedAt`) and the region was not this device's change, so the value sent is the account's.
+-- `:regionFromAccount` says the account had a copy that is not one of this device's own uploads of the seed
+-- (`selectRegionSeedUploads`) and the region was not this device's change, so the value sent is the account's.
 -- Only once the acknowledgement above applied (the row is clean with what was sent). With no account copy, or with
 -- this device's own upload coming back, the seed itself went up, as an older device's untouched US does, and stays a seed.
-DELETE FROM syncCursor WHERE tableName = '_regionSeeded' AND :regionFromAccount AND EXISTS (SELECT 1 FROM appSettings WHERE id = 0 AND displayPreferencesDirty = 0 AND displayPreferencesUpdatedAtEpochMs = :pushedAtEpochMs AND region = :region);
+DELETE FROM syncCursor WHERE (tableName = '_regionSeeded' OR tableName GLOB '_regionSeedSent:*') AND :regionFromAccount AND EXISTS (SELECT 1 FROM appSettings WHERE id = 0 AND displayPreferencesDirty = 0 AND displayPreferencesUpdatedAtEpochMs = :pushedAtEpochMs AND region = :region);
 }
 
 -- Which members were marked since the engine read the dirty group for a push (#801): every write that marks a member
@@ -975,5 +990,5 @@ SET theme = 'SYSTEM',
     displayPreferencesUpdatedAtEpochMs = NULL,
     displayPreferencesDirty = 0
 WHERE id = 0;
-DELETE FROM syncCursor WHERE tableName = '_regionSeeded';
+DELETE FROM syncCursor WHERE (tableName = '_regionSeeded' OR tableName GLOB '_regionSeedSent:*');
 }

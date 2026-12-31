@@ -74,6 +74,15 @@ class RegionSeedProvenanceGridTest {
             }
         }
 
+        /** The next [times] pushes of the group fail before they land; the cycle that tries one fails. */
+        suspend fun syncWithFailedPush(times: Int = 1) {
+            server.failWith(500, times = times) { it.isUpsert && it.table == "display_preferences" }
+            repeat(times) { assertIs<SyncOutcome.Failed>(device.sync()) }
+        }
+
+        /** The app is killed and started again: a new engine over the same database. */
+        fun restart() = device.restart()
+
         suspend fun resyncEverything() {
             LocalChangeLog(device.database).markAllDirty()
             LocalChangeLog(device.database).resetCursors()
@@ -133,6 +142,79 @@ class RegionSeedProvenanceGridTest {
             sync()
             loseAcknowledgement()
             theme("LIGHT", at = 300)
+            sync()
+        },
+        // Failed sends (#1304, round 4): a send that never lands must not drop the record of one that did.
+        Cell("a send that fails after an upload, then retried, keeps the seed a seed", region = "ES", accountRegion = "ES", seeded = true) {
+            seed()
+            theme("DARK", at = 200)
+            sync()
+            theme("LIGHT", at = 300)
+            syncWithFailedPush()
+            sync()
+        },
+        Cell("a send that fails twice after an upload, then lands, keeps the seed a seed", region = "ES", accountRegion = "ES", seeded = true) {
+            seed()
+            theme("DARK", at = 200)
+            sync()
+            theme("LIGHT", at = 300)
+            syncWithFailedPush(times = 2)
+            sync()
+        },
+        Cell("a newer edit after a failed send keeps the seed a seed", region = "ES", accountRegion = "ES", seeded = true) {
+            seed()
+            theme("DARK", at = 200)
+            sync()
+            theme("LIGHT", at = 300)
+            syncWithFailedPush()
+            theme("DARK", at = 400)
+            sync()
+        },
+        Cell("a failed first upload, then a newer edit, keeps the seed a seed", region = "ES", accountRegion = "ES", seeded = true) {
+            seed()
+            theme("DARK", at = 200)
+            syncWithFailedPush()
+            theme("LIGHT", at = 300)
+            sync()
+            theme("DARK", at = 400)
+            sync()
+        },
+        Cell("a lost acknowledgement, then a failed newer send, keeps the seed a seed", region = "ES", accountRegion = "ES", seeded = true) {
+            seed()
+            theme("DARK", at = 200)
+            sync()
+            theme("LIGHT", at = 300)
+            sync()
+            loseAcknowledgement()
+            theme("DARK", at = 400)
+            syncWithFailedPush()
+            sync()
+        },
+        Cell("a lost acknowledgement, then two failed newer sends, keeps the seed a seed", region = "ES", accountRegion = "ES", seeded = true) {
+            seed()
+            theme("DARK", at = 200)
+            sync()
+            loseAcknowledgement()
+            theme("LIGHT", at = 300)
+            syncWithFailedPush()
+            theme("DARK", at = 400)
+            syncWithFailedPush()
+            sync()
+        },
+        Cell("a restart between a failed send and its retry keeps the seed a seed", region = "ES", accountRegion = "ES", seeded = true) {
+            seed()
+            theme("DARK", at = 200)
+            sync()
+            theme("LIGHT", at = 300)
+            syncWithFailedPush()
+            restart()
+            sync()
+        },
+        Cell("a failed send is no claim on an independent account region at its stamp", region = "FR", accountRegion = "FR", seeded = false) {
+            seed()
+            theme("DARK", at = 200)
+            syncWithFailedPush()
+            accountGroup("FR", at = 200)
             sync()
         },
         // The account supplies a region.
@@ -232,6 +314,49 @@ class RegionSeedProvenanceGridTest {
             switchAccount(BOB, AccountChangeResolution.MergeLocalDataIntoAccount)
         },
         Cell(
+            "a failed send, then a merge into an account with no group, keeps the seed a seed",
+            region = "ES",
+            accountRegion = "ES",
+            seeded = true,
+            account = BOB,
+        ) {
+            seed()
+            theme("DARK", at = 200)
+            sync()
+            theme("LIGHT", at = 300)
+            syncWithFailedPush()
+            switchAccount(BOB, AccountChangeResolution.MergeLocalDataIntoAccount)
+        },
+        Cell(
+            "a failed send, then a merge into an account with a region, takes the account's",
+            region = "FR",
+            accountRegion = "FR",
+            seeded = false,
+            account = BOB,
+        ) {
+            seed()
+            theme("DARK", at = 200)
+            sync()
+            theme("LIGHT", at = 300)
+            syncWithFailedPush()
+            accountGroup("FR", at = 100, account = BOB)
+            switchAccount(BOB, AccountChangeResolution.MergeLocalDataIntoAccount)
+        },
+        Cell(
+            "a return to the first account after uploads on another keeps the seed a seed",
+            region = "ES",
+            accountRegion = "ES",
+            seeded = true,
+        ) {
+            seed()
+            theme("DARK", at = 200)
+            sync()
+            switchAccount(BOB, AccountChangeResolution.MergeLocalDataIntoAccount)
+            theme("LIGHT", at = 300)
+            sync()
+            switchAccount(ALICE, AccountChangeResolution.MergeLocalDataIntoAccount)
+        },
+        Cell(
             "discarding local data for another account takes its region and ends the seed",
             region = "FR",
             accountRegion = "FR",
@@ -258,6 +383,8 @@ class RegionSeedProvenanceGridTest {
             val region = database.appSettingsQueries.selectSettings().executeAsOne().region
             val accountRegion = server.rows("display_preferences", cell.account).singleOrNull()?.get("region")?.jsonPrimitive?.content
             val seeded = database.appSettingsQueries.selectRegionSeeded().executeAsOne()
+            // Read raw, so an upload record that outlived the seed shows up even though the gated query hides it.
+            val uploads = database.syncCursorQueries.selectAll().executeAsList().filter { it.tableName.startsWith("_regionSeedSent:") }
             // Owner adoption last, as it rewrites the marks: a seed is never offered over the account's region.
             LocalChangeLog(database).markAllDirty()
             val adoptedRegion = database.appSettingsQueries.selectDisplayPreferencesDirtyMembers().executeAsOneOrNull()
@@ -267,6 +394,8 @@ class RegionSeedProvenanceGridTest {
             when {
                 actual != expected -> "${cell.name}: expected $expected, was $actual"
                 seeded && adoptedRegion -> "${cell.name}: adoption marked the seeded region changed"
+                !seeded && uploads.isNotEmpty() -> "${cell.name}: upload records outlived the seed: $uploads"
+                uploads.size > MAX_UPLOAD_RECORDS -> "${cell.name}: ${uploads.size} upload records, the set keeps $MAX_UPLOAD_RECORDS"
                 else -> null
             }
         }
@@ -276,5 +405,8 @@ class RegionSeedProvenanceGridTest {
     private companion object {
         const val ALICE = "alice"
         const val BOB = "bob"
+
+        // `recordRegionSeedUpload` keeps the newest eight.
+        const val MAX_UPLOAD_RECORDS = 8
     }
 }

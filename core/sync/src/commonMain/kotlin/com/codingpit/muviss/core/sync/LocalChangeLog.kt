@@ -136,9 +136,10 @@ internal class LocalChangeLog(private val database: MuvissDatabase) {
      * account's copy had moved: nothing was written, and the group stays dirty for the next cycle's read.
      */
     suspend fun pushDisplayPreferences(sent: DisplayPreferencesPush, push: suspend (DisplayPreferencesPush) -> Result<Boolean>): Boolean {
-        // Before the send: an upload of the seed stays this device's even when its acknowledgement is lost (#1304).
+        // Before the send, added to the stamps already sent: an upload of the seed stays this device's even when its
+        // acknowledgement is lost, and a send that fails never replaces the record of one that landed (#1304).
         if (!sent.regionFromAccount) {
-            database.appSettingsQueries.recordRegionSeedUpload(pushedAtEpochMs = sent.read.updatedAtEpochMs, region = sent.payload.region)
+            database.appSettingsQueries.recordRegionSeedUpload(pushedAtEpochMs = sent.read.updatedAtEpochMs, region = sent.payload.region).await()
         }
         if (!push(sent).getOrThrow()) return false
         database.transaction {
@@ -162,7 +163,7 @@ internal class LocalChangeLog(private val database: MuvissDatabase) {
             DirtyDisplayPreferences(
                 row.toDisplayPreferencesChange(),
                 changedMembers = row.dirtyMembers,
-                seedUploadedAtEpochMs = database.appSettingsQueries.selectRegionSeedUploadedAt().awaitAsOneOrNull(),
+                seedUploadsAtEpochMs = database.appSettingsQueries.selectRegionSeedUploads().awaitAsList().toSet(),
             )
         }
     }
@@ -321,8 +322,8 @@ internal data class DisplayPreferencesPush(
 internal data class DirtyDisplayPreferences(
     val group: DisplayPreferencesChange,
     val changedMembers: Long,
-    /** The group stamp of this device's last push that sent its seeded region, or null (`selectRegionSeedUploadedAt`, #1304). */
-    val seedUploadedAtEpochMs: Long? = null,
+    /** The group stamps of this device's pushes that sent its seeded region and may be on the account (`selectRegionSeedUploads`, #1304). */
+    val seedUploadsAtEpochMs: Set<Long> = emptySet(),
 )
 
 internal fun MutedGenreRow.toChange() = MutedGenreChange(

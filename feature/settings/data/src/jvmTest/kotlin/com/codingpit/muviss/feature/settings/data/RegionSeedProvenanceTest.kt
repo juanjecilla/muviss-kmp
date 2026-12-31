@@ -3,6 +3,7 @@
 package com.codingpit.muviss.feature.settings.data
 
 import app.cash.sqldelight.async.coroutines.await
+import app.cash.sqldelight.async.coroutines.awaitAsList
 import app.cash.sqldelight.async.coroutines.awaitAsOne
 import com.codingpit.muviss.core.common.AppDispatchers
 import com.codingpit.muviss.core.common.AppVersion
@@ -84,8 +85,13 @@ class RegionSeedProvenanceTest {
 
     private suspend fun start(database: MuvissDatabase, start: Start) {
         database.appSettingsQueries.ensureRowForRegion("ES").await()
+        // An upload of the seed already recorded: every writer that ends the seed must end its uploads with it.
+        database.appSettingsQueries.recordRegionSeedUpload(pushedAtEpochMs = 20L, region = "ES").await()
         if (start == Start.CHOSEN) database.appSettingsQueries.updateRegionStamped("ES", 50L).await()
     }
+
+    /** The seed's recorded uploads (`_regionSeedSent:<stamp>`), read raw so an orphan the gated query hides shows up. */
+    private suspend fun seedUploads(database: MuvissDatabase) = database.syncCursorQueries.selectAll().awaitAsList().filter { it.tableName.startsWith("_regionSeedSent:") }.map { it.seq }
 
     private suspend fun write(database: MuvissDatabase, writer: Writer, region: String) {
         val queries = database.appSettingsQueries
@@ -159,6 +165,8 @@ class RegionSeedProvenanceTest {
                     val regionAfter = queries.selectSettings().awaitAsOne().region
                     assertEquals(writer.after(start, region), seeded, "marker after $case")
                     assertFalse(seeded && regionAfter == "US", "a seed is never US ($case)")
+                    val uploads = seedUploads(database)
+                    assertTrue(seeded || uploads.isEmpty(), "uploads outlive the seed after $case: $uploads")
 
                     restorer(database).restore(backupWithRegion("FR", stamp = null))
 
