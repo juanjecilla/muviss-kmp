@@ -260,8 +260,10 @@ class ForYouTasteTest {
         var hold: CompletableDeferred<Unit>? = null,
         val clock: FakeClock = FakeClock(epochMs = 0L),
         val cache: TasteMemoryCache = TasteMemoryCache(),
+        /** The first genre request the [hold] applies to (1-based): earlier requests answer at once. */
+        var holdFrom: Int = 1,
         recommendation: (MediaId) -> Result<PagedResult<MediaSummary>> = { id -> Result.success(PagedResult(listOf(title("rec-${id.external}")), 1, 1)) },
-        taste: FakeTasteProfile = likes("movie:28"),
+        val taste: FakeTasteProfile = likes("movie:28"),
         answer: (Int) -> Result<PagedResult<MediaSummary>>,
     ) {
         val online = MutableStateFlow(true)
@@ -276,7 +278,7 @@ class ForYouTasteTest {
                 }
             },
             recommendationsResult = { id -> recommendation(id) },
-            discoverGate = { _, genreId -> if (genreId != null) hold?.await() },
+            discoverGate = { _, genreId -> if (genreId != null && genreRequests.size + 1 >= holdFrom) hold?.await() },
         )
         val vm = SearchViewModel(
             SearchMediaUseCase(repo),
@@ -404,12 +406,16 @@ class ForYouTasteTest {
         val act: TasteScenario.() -> Unit = {},
     )
 
-    /** How a row starts: the library, the liked genres, the clock, and whether every genre request is held at first. */
+    /**
+     * How a row starts: the library, the liked genres, the clock, and whether the genre requests are held at first, from
+     * the [holdFrom]th one on (1-based).
+     */
     private class Start(
         val library: List<CollectionSummary>,
         val liked: List<String> = listOf("movie:28"),
         val clockMs: Long = 0L,
         val held: Boolean = false,
+        val holdFrom: Int = 1,
     )
 
     /** A row: how the scenario starts, then its steps, the first of which checks the state right after the first run. */
@@ -477,6 +483,21 @@ class ForYouTasteTest {
             ),
         ),
         Row(
+            name = "a genre that fails in a run cancelled by a later genre's pending request is still owed to the replacement",
+            // Genre 28 has no copy and fails; genre 35 is held, so the run is still pending when the failure is recorded.
+            start = Start(emptyList(), liked = listOf("movie:28", "movie:35"), held = true, holdFrom = 2),
+            answer = { n -> if (n == 1) Result.failure(MetadataError.Offline()) else page("taste-28") },
+            steps = listOf(
+                Step("28 failed, 35 pending: nothing shows yet", ids = emptyList(), skeleton = true, genreRequests = 1),
+                // A fresh copy of 28 appears, then 35 is dropped: the replacement would skip 28 unless its failure was kept.
+                Step("the replacement keeps 28 owed and asks it, whatever its copy's age", ids = listOf("taste-28"), genreRequests = 2) {
+                    hold = null
+                    cache.putTaste(movie28, PagedResult(listOf(title("taste-fresh")), 1, 1), 0L)
+                    taste.state.value = listOf(TasteItem(TasteKind.GENRE, "movie:28", "movie:28"))
+                },
+            ),
+        ),
+        Row(
             name = "a failed genre request is retried on reconnection, once it answers no reconnection asks again",
             start = Start(emptyList()),
             answer = { n -> if (n == 1) Result.failure(MetadataError.Offline()) else page("taste-28") },
@@ -502,6 +523,7 @@ class ForYouTasteTest {
             val scenario = TasteScenario(
                 library = row.start.library,
                 hold = if (row.start.held) CompletableDeferred() else null,
+                holdFrom = row.start.holdFrom,
                 clock = FakeClock(epochMs = row.start.clockMs),
                 cache = cache,
                 taste = likes(*row.start.liked.toTypedArray()),
@@ -541,6 +563,11 @@ private class TasteMemoryCache : DiscoverCache {
     override suspend fun tasteGenre(genre: GenreKey, language: String): Saved<PagedResult<MediaSummary>>? = tastes[genre to language]
     override suspend fun saveTasteGenre(genre: GenreKey, result: PagedResult<MediaSummary>, fetchedAtEpochMs: Long, language: String) {
         tastes[genre to language] = Saved(result, fetchedAtEpochMs)
+    }
+
+    /** Saves a taste page between two runs, where a table step cannot suspend to call [saveTasteGenre]. */
+    fun putTaste(genre: GenreKey, result: PagedResult<MediaSummary>, fetchedAtEpochMs: Long) {
+        tastes[genre to language()] = Saved(result, fetchedAtEpochMs)
     }
     override suspend fun forYou(seeds: List<MediaId>, language: String): List<ForYouAnswer>? = forYou[seeds to language]
     override suspend fun saveForYou(seeds: List<MediaId>, answers: List<ForYouAnswer>, language: String) {

@@ -721,12 +721,14 @@ class SearchViewModel(
      * 1: a new seed set was already cleared by the inputs' `onEach`, and the same set keeps its titles until an answer
      * lands. A cancelled run (newer inputs) publishes nothing more.
      *
-     * The debts, written only once the requests they cover have returned, so a cancelled run leaves them alone:
+     * The debts. A seed debt is written only once its requests have returned, so a cancelled run leaves it alone. A taste
+     * debt gains each genre as its request fails (#406), so a cancelled run keeps the failures it had already seen; it
+     * loses a genre only when a run over that genre completes:
      *
-     * | Debt               | After a run over its seeds or genres          | A run with none           | Earns a reconnection retry while   |
-     * |--------------------|-----------------------------------------------|---------------------------|------------------------------------|
-     * | [forYouOwed]       | `(owed - seeds) + failed`; a Retry asks all   | unchanged                 | owed and a current seed            |
-     * | [forYouTasteOwed]  | `(owed - genres) + failed`                    | unchanged                 | owed and in [tasteEligible]        |
+     * | Debt               | After a run over its seeds or genres                    | A run with none | Earns a reconnection retry while |
+     * |--------------------|---------------------------------------------------------|-----------------|----------------------------------|
+     * | [forYouOwed]       | `(owed - seeds) + failed` on return; a Retry asks all   | unchanged       | owed and a current seed          |
+     * | [forYouTasteOwed]  | `+ genre` as each fails; `(owed - genres) + failed` on return | unchanged | owed and in [tasteEligible]      |
      *
      * A key the seed budget skips keeps its debt, so when it comes back it is asked whatever its copy's age; and a key no
      * longer eligible never earns a run, so a library with [TasteForYou.MIN_SEEDS] seeds gains no extra request.
@@ -809,12 +811,20 @@ class SearchViewModel(
     /**
      * Asks for the taste picks and emits the settled list, the same way whether or not the library has seeds (#406). A
      * genre still owed by an earlier failure is asked whatever its page's age, and each settles its own mark only once
-     * the requests return, so a cancelled run keeps them; a genre this run did not ask keeps its debt. A reconnection
+     * the requests return, so a cancelled run keeps them; a genre this run did not ask keeps its debt. A failure is owed as
+     * soon as its request fails, so a run cancelled by a later genre's request still leaves it owed. A reconnection
      * that landed while a request was in flight found it still failing: the run asks once more, as Discover does (#249, #924).
      */
     private suspend fun FlowCollector<ForYouEmission>.emitTastePicks(ask: TasteAsk, shown: (List<MediaSummary>) -> List<MediaSummary>) {
         val asked = ask.genres.toSet()
-        val taste = discoverFeed.tastePicks(ask.run, ask.genres, ask.muted, ask.forced, mustAsk = forYouTasteOwed.intersect(asked))
+        val taste = discoverFeed.tastePicks(
+            ask.run,
+            ask.genres,
+            ask.muted,
+            ask.forced,
+            mustAsk = forYouTasteOwed.intersect(asked),
+            onFailure = { genre -> forYouTasteOwed = forYouTasteOwed + genre },
+        )
         tasteRetriesAnswered = ask.retries
         forYouTasteOwed = (forYouTasteOwed - asked) + taste.failed
         emit(ForYouEmission(shown(taste.picks), settled = true))
