@@ -43,6 +43,7 @@ private class FakeProvider(
     var lastDiscoverExcluded: Set<String> = emptySet()
     var filteredCalls = 0
     var lastFilteredFresh: Boolean? = null
+    var lastFilteredRegion: String? = null
     var lastRecommendationsPage: Int? = null
     var lastSimilarPage: Int? = null
 
@@ -65,6 +66,7 @@ private class FakeProvider(
     override suspend fun discoverFiltered(type: MediaType, page: Int, filters: DiscoverFilters, fresh: Boolean): PagedResult<MediaSummary> {
         filteredCalls++
         lastFilteredFresh = fresh
+        lastFilteredRegion = filters.watchRegion
         return PagedResult(emptyList(), page = page, totalPages = page)
     }
 
@@ -168,6 +170,16 @@ class TmdbSearchRepositoryTest {
 
         repo(provider).discoverOnServices(MediaType.MOVIE, page = 1, services = setOf(8), excludedGenreIds = emptySet(), fresh = true)
         assertEquals(true, provider.lastFilteredFresh)
+    }
+
+    @Test
+    fun discover_on_services_asks_in_the_callers_region_and_otherwise_in_the_configured_one() = runTest {
+        val provider = FakeProvider()
+        repo(provider, TestLocale(region = "ES")).discoverOnServices(MediaType.MOVIE, page = 2, services = setOf(8), excludedGenreIds = emptySet(), region = "US")
+        assertEquals("US", provider.lastFilteredRegion, "a later page keeps the region its browse started in")
+
+        repo(provider, TestLocale(region = "ES")).discoverOnServices(MediaType.MOVIE, page = 1, services = setOf(8), excludedGenreIds = emptySet())
+        assertEquals("ES", provider.lastFilteredRegion)
     }
 
     @Test

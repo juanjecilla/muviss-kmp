@@ -61,14 +61,18 @@ class SearchServicesTest {
     private class ServicesRepo(private val base: FakeRepo, private val onServices: (MediaType, Set<Int>, Set<String>) -> List<MediaSummary>) : SearchRepository by base {
         val requests = mutableListOf<Triple<MediaType, Set<Int>, Set<String>>>()
 
+        /** The region and page of every services request, in order. */
+        val regions = mutableListOf<Pair<String?, Int>>()
+
         /** The page count every answer reports; null means the requested page is the last one. */
         var pagesTotal: Int? = null
 
         /** Every services request fails while this is set, as a browse does when the network is gone. */
         var failServices = false
 
-        override suspend fun discoverOnServices(type: MediaType, page: Int, services: Set<Int>, excludedGenreIds: Set<String>, fresh: Boolean): Result<PagedResult<MediaSummary>> {
+        override suspend fun discoverOnServices(type: MediaType, page: Int, services: Set<Int>, excludedGenreIds: Set<String>, fresh: Boolean, region: String?): Result<PagedResult<MediaSummary>> {
             requests += Triple(type, services, excludedGenreIds)
+            regions += region to page
             if (failServices) return Result.failure(IllegalStateException("offline"))
             return Result.success(PagedResult(onServices(type, services, excludedGenreIds), page = page, totalPages = pagesTotal ?: page))
         }
@@ -239,7 +243,7 @@ class SearchServicesTest {
     fun a_failed_shelf_refresh_shows_no_shelf_rather_than_the_old_filters_titles() = runTest {
         var failing = false
         val repo = object : SearchRepository by FakeRepo() {
-            override suspend fun discoverOnServices(type: MediaType, page: Int, services: Set<Int>, excludedGenreIds: Set<String>, fresh: Boolean): Result<PagedResult<MediaSummary>> = if (failing) Result.failure(IllegalStateException("offline")) else Result.success(PagedResult(listOf(movie), page = 1, totalPages = 1))
+            override suspend fun discoverOnServices(type: MediaType, page: Int, services: Set<Int>, excludedGenreIds: Set<String>, fresh: Boolean, region: String?): Result<PagedResult<MediaSummary>> = if (failing) Result.failure(IllegalStateException("offline")) else Result.success(PagedResult(listOf(movie), page = 1, totalPages = 1))
         }
         val vm = viewModel(repo, tasteItems = listOf(netflix))
         advanceUntilIdle()
@@ -323,7 +327,7 @@ class SearchServicesTest {
         var browsing = false
         val never = CompletableDeferred<Unit>()
         val repo = object : SearchRepository by FakeRepo() {
-            override suspend fun discoverOnServices(type: MediaType, page: Int, services: Set<Int>, excludedGenreIds: Set<String>, fresh: Boolean): Result<PagedResult<MediaSummary>> {
+            override suspend fun discoverOnServices(type: MediaType, page: Int, services: Set<Int>, excludedGenreIds: Set<String>, fresh: Boolean, region: String?): Result<PagedResult<MediaSummary>> {
                 if (browsing) never.await()
                 return Result.success(PagedResult(listOf(movie), page = page, totalPages = page))
             }
@@ -348,7 +352,7 @@ class SearchServicesTest {
         var browsing = false
         val never = CompletableDeferred<Unit>()
         val repo = object : SearchRepository by FakeRepo() {
-            override suspend fun discoverOnServices(type: MediaType, page: Int, services: Set<Int>, excludedGenreIds: Set<String>, fresh: Boolean): Result<PagedResult<MediaSummary>> {
+            override suspend fun discoverOnServices(type: MediaType, page: Int, services: Set<Int>, excludedGenreIds: Set<String>, fresh: Boolean, region: String?): Result<PagedResult<MediaSummary>> {
                 if (browsing) never.await()
                 return Result.success(PagedResult(listOf(movie), page = page, totalPages = page))
             }
@@ -441,7 +445,7 @@ class SearchServicesTest {
     fun a_refresh_asks_for_a_fresh_service_shelf_and_a_plain_load_does_not() = runTest {
         val freshFlags = mutableListOf<Boolean>()
         val repo = object : SearchRepository by FakeRepo() {
-            override suspend fun discoverOnServices(type: MediaType, page: Int, services: Set<Int>, excludedGenreIds: Set<String>, fresh: Boolean): Result<PagedResult<MediaSummary>> {
+            override suspend fun discoverOnServices(type: MediaType, page: Int, services: Set<Int>, excludedGenreIds: Set<String>, fresh: Boolean, region: String?): Result<PagedResult<MediaSummary>> {
                 freshFlags += fresh
                 return Result.success(PagedResult(listOf(movie), page = 1, totalPages = 1))
             }

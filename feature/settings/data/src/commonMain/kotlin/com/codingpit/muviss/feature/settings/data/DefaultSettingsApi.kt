@@ -42,6 +42,8 @@ internal class DefaultSettingsApi(
         ?.takeIf { it in TasteChoices.serviceRegions }
         ?: TasteChoices.FALLBACK_REGION
 
+    override fun observeWatchRegion(): Flow<String> = repository.observeSettings().map { it.region }.distinctUntilChanged()
+
     override fun observeMuting(): Flow<GenreMuting> = combine(repository.observeSettings(), session.showMuted) { settings, showMuted ->
         GenreMuting(
             configured = MutedGenresCodec.toMutedGenres(settings.mutedGenres),
