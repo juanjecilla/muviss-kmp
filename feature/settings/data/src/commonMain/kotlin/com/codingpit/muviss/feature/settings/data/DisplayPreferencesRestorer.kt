@@ -69,7 +69,7 @@ internal class DisplayPreferencesRestorer(private val database: MuvissDatabase) 
             val merged = Group(
                 theme = if (localGroup.theme == DEFAULT_THEME) backup.theme else localGroup.theme,
                 language = if (localGroup.language == DEFAULT_LANGUAGE) backup.language else localGroup.language,
-                region = if (localGroup.region == DEFAULT_REGION) backup.region else localGroup.region,
+                region = if (takesLegacyRegion(localGroup.region, local.displayPreferencesUpdatedAtEpochMs, backup.region)) backup.region else localGroup.region,
                 animationsEnabled = if (localGroup.animationsEnabled) backup.animationsEnabled else localGroup.animationsEnabled,
                 triageDeckAnimations = if (localGroup.triageDeckAnimations) backup.triageDeckAnimations else localGroup.triageDeckAnimations,
                 tickAnimations = if (localGroup.tickAnimations) backup.tickAnimations else localGroup.tickAnimations,
@@ -83,6 +83,14 @@ internal class DisplayPreferencesRestorer(private val database: MuvissDatabase) 
             }
         }
     }
+
+    /**
+     * Whether a legacy file's region replaces the local one. `US` is what `ensureRow` seeds, so it was never chosen
+     * here. A fresh row can also carry the device's region (#1304), and that one is told apart by the missing stamp:
+     * every region choice stamps the group, and `26.sqm` stamped the rows that already held another region. A
+     * legacy `US` does not replace it, because every older install started there whether or not anyone chose it.
+     */
+    private fun takesLegacyRegion(local: String, localStamp: Long?, backup: String): Boolean = local == DEFAULT_REGION || (localStamp == null && backup != DEFAULT_REGION)
 
     /**
      * A legacy file (no choice marker, no decisions) carries only the Muted Genres string. It restores through the
