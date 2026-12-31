@@ -121,6 +121,36 @@ class DisplayPreferencesSeededRegionSyncTest {
         assertTrue(device.regionSeeded())
     }
 
+    /** A push that landed but whose acknowledgement was lost leaves the account holding this device's own group (#1304). */
+    @Test
+    fun `merging with the account's copy of this device's own push keeps the seed a seed`() = runTest {
+        val device = device()
+        device.seedRegion("ES")
+        device.setTheme("DARK", at = 200)
+        server.seed(
+            "display_preferences",
+            ACCOUNT,
+            buildJsonObject {
+                put("theme", "DARK")
+                put("language", "")
+                put("region", "ES")
+                put("animations_enabled", true)
+                put("triage_deck_animations", true)
+                put("tick_animations", true)
+                put("triage_control_scheme", "FOUR_WAY")
+                put("triage_snooze_period", "ONE_WEEK")
+                put("triage_snooze_placement", "MIXED_IN")
+                put("muted_genres_in_search", false)
+                put("updated_at_epoch_ms", 200)
+            },
+        )
+
+        device.sync()
+
+        assertFalse(device.settings().displayPreferencesDirty)
+        assertTrue(device.regionSeeded(), "the account's copy was this device's own seed, which vouches for nothing")
+    }
+
     @Test
     fun `a region chosen on this device beats an older account region even when it equals the seed`() = runTest {
         seedAccountRegion("FR", at = 100)

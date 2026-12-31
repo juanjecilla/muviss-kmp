@@ -191,8 +191,8 @@ internal class LocalChangeLog(private val database: MuvissDatabase) {
             readTriageSnoozePeriod = read.triageSnoozePeriod,
             readTriageSnoozePlacement = read.triageSnoozePlacement,
             readMutedGenresInSearch = read.mutedGenresInSearch,
-            // The region sent is the account's when the account had a copy and this device did not change it (#1304).
-            regionFromAccount = sent.expected != null && (sent.changedMembers and DisplayPreferenceMembers.REGION) == 0L,
+            // The region sent is the account's when another device's copy supplied it and this device did not change it (#1304).
+            regionFromAccount = sent.mergedWithAccountCopy && (sent.changedMembers and DisplayPreferenceMembers.REGION) == 0L,
         ).await()
     }
 
@@ -300,6 +300,8 @@ internal data class DisplayPreferencesPush(
     val changedMembers: Long,
     val payload: DisplayPreferencesChange,
     val expected: SyncCursor?,
+    /** The payload was merged with another device's copy, not this device's own earlier push coming back (#1304). */
+    val mergedWithAccountCopy: Boolean = false,
 )
 
 /**

@@ -492,7 +492,10 @@ class SyncEngine(
             return DisplayPreferencesPlan.DEFERRED
         }
         val payload = applier.planDisplayPreferencesPush(read, dirty.changedMembers, remote) ?: return DisplayPreferencesPlan.NOTHING
-        val push = DisplayPreferencesPush(read = read, changedMembers = dirty.changedMembers, payload = payload, expected = expected)
+        // An account copy at the read's own stamp is this device's earlier push whose acknowledgement was lost: its
+        // region is this device's, not the account's (#1304).
+        val accountCopy = remote?.takeIf { it.updatedAtEpochMs != read.updatedAtEpochMs } != null
+        val push = DisplayPreferencesPush(read = read, changedMembers = dirty.changedMembers, payload = payload, expected = expected, mergedWithAccountCopy = accountCopy)
         return DisplayPreferencesPlan(push = push, deferred = false)
     }
 

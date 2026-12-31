@@ -622,8 +622,9 @@ restore, a legacy restore that takes the file's region, a landed push that
 took the account's region, discarding local data). A write that leaves the
 seed in place keeps it: a legacy restore of `US` or a losing stamped one, a
 change to another preference, a pull of this device's own group coming back,
-and a push made when the account had no copy, which sends the seed itself as
-an older device sends its untouched `US`. While it exists, every value-derived mask leaves the region bit out, so
+a push made when the account had no copy, which sends the seed itself as an
+older device sends its untouched `US`, and a push merged with the account's
+copy of this device's own earlier push (an acknowledgement lost to a timeout). While it exists, every value-derived mask leaves the region bit out, so
 owner adoption never offers the seed over the account's region, and a legacy
 restore fills the region as it fills `US`. The group stamp cannot carry this:
 any other preference moves it. `resetCursors` keeps the row; Delete all data
