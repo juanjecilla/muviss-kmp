@@ -120,6 +120,31 @@ class LocalDataEraserTest {
         assertEquals("SYSTEM", database.appSettingsQueries.selectSettings().awaitAsOne().theme)
     }
 
+    /** The re-seeded region is a seed, as on a fresh install: the erase's cursor wipe must not drop that (#1304). */
+    @Test
+    fun `after deleting everything the device's region is seeded again, as a seed`() = runTest {
+        val database = inMemoryDatabase()
+        database.appSettingsQueries.ensureRow()
+        database.appSettingsQueries.updateRegionStamped("FR", 100L).await()
+        val erasures = DataEraseFence()
+        val secrets = InMemorySecretStore()
+        val ownKey = OwnTmdbKey(secrets, HttpClient(MockEngine { respond("{}", HttpStatusCode.OK) }), erasures)
+
+        SqlDelightLocalDataEraser(
+            database,
+            dispatchers,
+            ownKey,
+            secrets,
+            widgetRefresher = WidgetRefresher {},
+            syncBackend = NoOpSyncBackend(),
+            erasures = erasures,
+            newRowRegion = { "ES" },
+        ).deleteAllData()
+
+        assertEquals("ES", database.appSettingsQueries.selectSettings().awaitAsOne().region)
+        assertTrue(database.appSettingsQueries.selectRegionSeeded().awaitAsOne(), "the erase leaves a fresh install's seed, not a choice")
+    }
+
     @Test
     fun `a backup choice made before deleting everything does not come back after it`() = runTest {
         val database = inMemoryDatabase()

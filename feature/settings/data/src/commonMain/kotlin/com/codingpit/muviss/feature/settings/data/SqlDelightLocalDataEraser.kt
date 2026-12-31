@@ -130,8 +130,6 @@ class SqlDelightLocalDataEraser(
             // Kept, not deleted: when this erase ran, so a switch tapped before it, in this process or another on the
             // same profile, cannot put the settings row back afterwards (#82, `LocalErase.sq`).
             database.localEraseQueries.recordErase(clock.nowEpochMs())
-            // Delete all data leaves a fresh install behind, so the row comes back seeded as one is (#1304).
-            database.appSettingsQueries.ensureRowForRegion(newRowRegion())
             // Co-watch's local copies (EPIC 41).
             database.companionLinkQueries.deleteAll()
             database.companionPoolQueries.deleteAllOut()
@@ -150,6 +148,9 @@ class SqlDelightLocalDataEraser(
             database.syncStateQueries.deleteRow()
             // The persisted session: a restart must not restore it when the remote sign-out failed.
             database.syncAccountQueries.clearSession()
+            // Delete all data leaves a fresh install behind, so the row comes back seeded as one is (#1304). After
+            // `syncCursorQueries.deleteAll()`, which would otherwise drop the record that the region is a seed.
+            database.appSettingsQueries.ensureRowForRegion(newRowRegion()).await()
         }
     }
 }

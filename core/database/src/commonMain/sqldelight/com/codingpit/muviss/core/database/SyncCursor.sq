@@ -35,9 +35,11 @@ DELETE FROM syncCursor;
 -- Owner change, "resync everything" and the weekly full pull: every cursor and `_lastFullPullAt`, but never
 -- `_displayPreferencesDirtyMembers` or `_displayPreferencesMarkedSinceRead`, which record local edits, not how far a
 -- pull went (see AppSettings.sq, `selectDisplayPreferencesDirtyMembers` and `retireAcknowledgedDisplayPreferencesMembers`).
--- Dropping them while the group is dirty would lose which members the person changed.
+-- Dropping them while the group is dirty would lose which members the person changed. Nor '_regionSeeded', which
+-- says the region is the device's seed and not a choice (#1304, AppSettings.sq `ensureRowForRegion`): owner adoption
+-- runs right after this, and without it the seed would be offered to the account as a choice.
 deleteCursors:
-DELETE FROM syncCursor WHERE tableName NOT IN ('_displayPreferencesDirtyMembers', '_displayPreferencesMarkedSinceRead');
+DELETE FROM syncCursor WHERE tableName NOT IN ('_displayPreferencesDirtyMembers', '_displayPreferencesMarkedSinceRead', '_regionSeeded');
 
 -- One row is not a table's cursor: `_lastFullPullAt`, whose `seq` is the epoch
 -- milliseconds at which this device last did a pull from the beginning

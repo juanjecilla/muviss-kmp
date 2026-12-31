@@ -1,0 +1,145 @@
+@file:OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+
+package com.codingpit.muviss.core.sync
+
+import com.codingpit.muviss.core.testing.FakeSupabaseServer
+import com.codingpit.muviss.core.testing.inMemoryDatabase
+import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/**
+ * A fresh install's region is seeded from the device (#1304), and the seed is not a choice: it stays out of the
+ * Display Preferences changed-member mask until a write of the region, even after the group stamp moves for another
+ * preference (ADR 0036). Real [TestDevice]s against one [FakeSupabaseServer], as in [DisplayPreferencesSyncTest].
+ */
+class DisplayPreferencesSeededRegionSyncTest {
+
+    private val server = FakeSupabaseServer()
+
+    private fun device() = TestDevice(server, userId = ACCOUNT)
+
+    /** A fresh install's row, as `NewRowSeedingDriver` and the settings path create it. */
+    private suspend fun TestDevice.seedRegion(region: String) {
+        database.appSettingsQueries.ensureRowForRegion(region).await()
+    }
+
+    private suspend fun TestDevice.setTheme(theme: String, at: Long) {
+        database.appSettingsQueries.updateThemeStamped(theme, at).await()
+    }
+
+    private suspend fun TestDevice.setRegion(region: String, at: Long) {
+        database.appSettingsQueries.updateRegionStamped(region, at).await()
+    }
+
+    private fun TestDevice.settings() = database.appSettingsQueries.selectSettings().executeAsOne()
+
+    private fun TestDevice.regionSeeded() = database.appSettingsQueries.selectRegionSeeded().executeAsOne()
+
+    /** Another device's group on the account, at [at], with every member at its first-run value but the region. */
+    private fun seedAccountRegion(region: String, at: Long) = server.seed(
+        "display_preferences",
+        ACCOUNT,
+        buildJsonObject {
+            put("theme", "SYSTEM")
+            put("language", "")
+            put("region", region)
+            put("animations_enabled", true)
+            put("triage_deck_animations", true)
+            put("tick_animations", true)
+            put("triage_control_scheme", "FOUR_WAY")
+            put("triage_snooze_period", "ONE_WEEK")
+            put("triage_snooze_placement", "MIXED_IN")
+            put("muted_genres_in_search", false)
+            put("updated_at_epoch_ms", at)
+        },
+    )
+
+    private fun accountText(column: String): String? = server.rows("display_preferences", ACCOUNT).singleOrNull()?.get(column)?.jsonPrimitive?.content
+
+    @Test
+    fun `a seeded region does not beat the account's region after another preference changed`() = runTest {
+        seedAccountRegion("FR", at = 100)
+        val device = device()
+        device.seedRegion("ES")
+        device.setTheme("DARK", at = 200)
+
+        device.sync()
+
+        assertEquals("FR", device.settings().region, "the device's seed was never a choice (#1304)")
+        assertEquals("FR", accountText("region"))
+        assertEquals("DARK", accountText("theme"), "the change the device did make still reaches the account")
+        assertFalse(device.regionSeeded(), "the account's region is no longer a seed")
+    }
+
+    @Test
+    fun `a region chosen on this device beats an older account region even when it equals the seed`() = runTest {
+        seedAccountRegion("FR", at = 100)
+        val device = device()
+        device.seedRegion("ES")
+        device.setRegion("ES", at = 200)
+
+        device.sync()
+
+        assertEquals("ES", device.settings().region)
+        assertEquals("ES", accountText("region"))
+    }
+
+    @Test
+    fun `a region chosen on this device still beats an older account region`() = runTest {
+        seedAccountRegion("FR", at = 100)
+        val device = device()
+        device.seedRegion("ES")
+        device.setRegion("DE", at = 200)
+
+        device.sync()
+
+        assertEquals("DE", device.settings().region)
+        assertEquals("DE", accountText("region"))
+    }
+
+    @Test
+    fun `a seeded region alone is never sent`() = runTest {
+        val device = device()
+        device.seedRegion("ES")
+
+        device.sync()
+
+        assertNull(server.rows("display_preferences", ACCOUNT).singleOrNull(), "a seed is a default, and defaults are never data (ADR 0036)")
+        assertEquals("ES", device.settings().region)
+    }
+
+    @Test
+    fun `resync everything does not mark a seeded region as changed, and keeps it a seed`() = runTest {
+        val seeded = inMemoryDatabase()
+        seeded.appSettingsQueries.ensureRowForRegion("ES").await()
+        seeded.appSettingsQueries.updateThemeStamped("DARK", 1_000).await()
+
+        LocalChangeLog(seeded).markAllDirty()
+        LocalChangeLog(seeded).resetCursors()
+
+        assertEquals(DisplayPreferenceMembers.THEME, seeded.appSettingsQueries.selectDisplayPreferencesDirtyMembers().executeAsOne())
+        assertTrue(seeded.appSettingsQueries.selectRegionSeeded().executeAsOne(), "the cursor reset keeps the seed's record (#1304)")
+    }
+
+    @Test
+    fun `discarding local data ends the seed with the group`() = runTest {
+        val database = inMemoryDatabase()
+        database.appSettingsQueries.ensureRowForRegion("ES").await()
+
+        LocalChangeLog(database).deleteAllUserData()
+
+        assertEquals("US", database.appSettingsQueries.selectSettings().executeAsOne().region)
+        assertFalse(database.appSettingsQueries.selectRegionSeeded().executeAsOne())
+    }
+
+    private companion object {
+        const val ACCOUNT = "alice"
+    }
+}

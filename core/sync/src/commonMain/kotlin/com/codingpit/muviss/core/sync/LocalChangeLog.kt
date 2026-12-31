@@ -191,7 +191,7 @@ internal class LocalChangeLog(private val database: MuvissDatabase) {
             readTriageSnoozePeriod = read.triageSnoozePeriod,
             readTriageSnoozePlacement = read.triageSnoozePlacement,
             readMutedGenresInSearch = read.mutedGenresInSearch,
-        )
+        ).await()
     }
 
     private suspend fun <T> send(
@@ -278,7 +278,7 @@ internal class LocalChangeLog(private val database: MuvissDatabase) {
         database.episodePlayQueries.deleteAll()
         database.tasteProfileQueries.deleteAll()
         // The group belongs to the account being left, so the next pull is the only thing that fills it.
-        database.appSettingsQueries.resetDisplayPreferences()
+        database.appSettingsQueries.resetDisplayPreferences().await()
         // Muted Genres are the account's choices too: the marker and every decision go, and the account's copy is pulled.
         database.mutedGenreQueries.deleteAll()
         // The legacy string is dead, but a discarded choice must not be converted again from it (#644).

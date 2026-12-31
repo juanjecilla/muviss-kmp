@@ -235,9 +235,24 @@ VALUES (0, 'SYSTEM', '', 'US', 0);
 -- The same row, seeded with the region a brand-new install should start on (#1304). Only a row that does not
 -- exist yet takes `:region`; an existing row is never touched. The stamp and dirty columns are left alone, so the
 -- seeded value is not a Display Preference choice and cannot beat another device's real one in a sync or restore.
-ensureRowForRegion:
+--
+-- A seeded region other than US is also recorded as one, in the reserved `syncCursor` row '_regionSeeded' (the
+-- mask's precedent: no migration number was free). The stamp cannot tell it apart, because any other Display
+-- Preference moves it. While the row exists the region is the device's seed, not a choice: the value-derived
+-- member masks leave its bit out, so owner adoption never offers it over the account's region, and a legacy
+-- restore fills it as it fills US. Every write that changes the region removes the row (`updateRegionStamped`,
+-- `restoreDisplayPreferences`, `markDisplayPreferencesPushed`, `resetDisplayPreferences`). `NewRowSeedingDriver`
+-- runs the same two statements; keep them in step. The flag is written first, and only when no row exists yet.
+ensureRowForRegion {
+INSERT OR REPLACE INTO syncCursor(tableName, seq)
+SELECT '_regionSeeded', 1 WHERE :region <> 'US' AND NOT EXISTS (SELECT 1 FROM appSettings WHERE id = 0);
 INSERT OR IGNORE INTO appSettings(id, theme, language, region, notificationsEnabled)
 VALUES (0, 'SYSTEM', '', :region, 0);
+}
+
+-- Whether the region is still the device's seed (#1304): see `ensureRowForRegion`.
+selectRegionSeeded:
+SELECT EXISTS (SELECT 1 FROM syncCursor WHERE tableName = '_regionSeeded') AS seeded;
 
 updateTheme:
 UPDATE appSettings SET theme = :theme WHERE id = 0;
@@ -440,7 +455,7 @@ INSERT OR REPLACE INTO syncCursor(tableName, seq)
 SELECT '_displayPreferencesMarkedSinceRead', coalesce((SELECT seq FROM syncCursor WHERE tableName = '_displayPreferencesMarkedSinceRead'), 0)
         | (CASE WHEN theme <> 'SYSTEM' THEN 1 ELSE 0 END)
         | (CASE WHEN language <> '' THEN 2 ELSE 0 END)
-        | (CASE WHEN region <> 'US' THEN 4 ELSE 0 END)
+        | (CASE WHEN region <> 'US' AND NOT EXISTS (SELECT 1 FROM syncCursor WHERE tableName = '_regionSeeded') THEN 4 ELSE 0 END)
         | (CASE WHEN animationsEnabled <> 1 THEN 8 ELSE 0 END)
         | (CASE WHEN triageDeckAnimations <> 1 THEN 16 ELSE 0 END)
         | (CASE WHEN tickAnimations <> 1 THEN 32 ELSE 0 END)
@@ -453,7 +468,7 @@ INSERT OR REPLACE INTO syncCursor(tableName, seq)
 SELECT '_displayPreferencesDirtyMembers', (CASE WHEN displayPreferencesDirty = 1 THEN coalesce((SELECT seq FROM syncCursor WHERE tableName = '_displayPreferencesDirtyMembers'),
         ((CASE WHEN theme <> 'SYSTEM' THEN 1 ELSE 0 END)
         | (CASE WHEN language <> '' THEN 2 ELSE 0 END)
-        | (CASE WHEN region <> 'US' THEN 4 ELSE 0 END)
+        | (CASE WHEN region <> 'US' AND NOT EXISTS (SELECT 1 FROM syncCursor WHERE tableName = '_regionSeeded') THEN 4 ELSE 0 END)
         | (CASE WHEN animationsEnabled <> 1 THEN 8 ELSE 0 END)
         | (CASE WHEN triageDeckAnimations <> 1 THEN 16 ELSE 0 END)
         | (CASE WHEN tickAnimations <> 1 THEN 32 ELSE 0 END)
@@ -462,7 +477,7 @@ SELECT '_displayPreferencesDirtyMembers', (CASE WHEN displayPreferencesDirty = 1
         | (CASE WHEN triageSnoozePlacement <> 'MIXED_IN' THEN 256 ELSE 0 END)
         | (CASE WHEN mutedGenresInSearch <> 0 THEN 512 ELSE 0 END))) ELSE 0 END) | ((CASE WHEN theme <> 'SYSTEM' THEN 1 ELSE 0 END)
         | (CASE WHEN language <> '' THEN 2 ELSE 0 END)
-        | (CASE WHEN region <> 'US' THEN 4 ELSE 0 END)
+        | (CASE WHEN region <> 'US' AND NOT EXISTS (SELECT 1 FROM syncCursor WHERE tableName = '_regionSeeded') THEN 4 ELSE 0 END)
         | (CASE WHEN animationsEnabled <> 1 THEN 8 ELSE 0 END)
         | (CASE WHEN triageDeckAnimations <> 1 THEN 16 ELSE 0 END)
         | (CASE WHEN tickAnimations <> 1 THEN 32 ELSE 0 END)
@@ -485,7 +500,7 @@ INSERT OR REPLACE INTO syncCursor(tableName, seq)
 SELECT '_displayPreferencesDirtyMembers', (CASE WHEN displayPreferencesDirty = 1 THEN coalesce((SELECT seq FROM syncCursor WHERE tableName = '_displayPreferencesDirtyMembers'),
         ((CASE WHEN theme <> 'SYSTEM' THEN 1 ELSE 0 END)
         | (CASE WHEN language <> '' THEN 2 ELSE 0 END)
-        | (CASE WHEN region <> 'US' THEN 4 ELSE 0 END)
+        | (CASE WHEN region <> 'US' AND NOT EXISTS (SELECT 1 FROM syncCursor WHERE tableName = '_regionSeeded') THEN 4 ELSE 0 END)
         | (CASE WHEN animationsEnabled <> 1 THEN 8 ELSE 0 END)
         | (CASE WHEN triageDeckAnimations <> 1 THEN 16 ELSE 0 END)
         | (CASE WHEN tickAnimations <> 1 THEN 32 ELSE 0 END)
@@ -505,7 +520,7 @@ INSERT OR REPLACE INTO syncCursor(tableName, seq)
 SELECT '_displayPreferencesDirtyMembers', (CASE WHEN displayPreferencesDirty = 1 THEN coalesce((SELECT seq FROM syncCursor WHERE tableName = '_displayPreferencesDirtyMembers'),
         ((CASE WHEN theme <> 'SYSTEM' THEN 1 ELSE 0 END)
         | (CASE WHEN language <> '' THEN 2 ELSE 0 END)
-        | (CASE WHEN region <> 'US' THEN 4 ELSE 0 END)
+        | (CASE WHEN region <> 'US' AND NOT EXISTS (SELECT 1 FROM syncCursor WHERE tableName = '_regionSeeded') THEN 4 ELSE 0 END)
         | (CASE WHEN animationsEnabled <> 1 THEN 8 ELSE 0 END)
         | (CASE WHEN triageDeckAnimations <> 1 THEN 16 ELSE 0 END)
         | (CASE WHEN tickAnimations <> 1 THEN 32 ELSE 0 END)
@@ -525,7 +540,7 @@ INSERT OR REPLACE INTO syncCursor(tableName, seq)
 SELECT '_displayPreferencesDirtyMembers', (CASE WHEN displayPreferencesDirty = 1 THEN coalesce((SELECT seq FROM syncCursor WHERE tableName = '_displayPreferencesDirtyMembers'),
         ((CASE WHEN theme <> 'SYSTEM' THEN 1 ELSE 0 END)
         | (CASE WHEN language <> '' THEN 2 ELSE 0 END)
-        | (CASE WHEN region <> 'US' THEN 4 ELSE 0 END)
+        | (CASE WHEN region <> 'US' AND NOT EXISTS (SELECT 1 FROM syncCursor WHERE tableName = '_regionSeeded') THEN 4 ELSE 0 END)
         | (CASE WHEN animationsEnabled <> 1 THEN 8 ELSE 0 END)
         | (CASE WHEN triageDeckAnimations <> 1 THEN 16 ELSE 0 END)
         | (CASE WHEN tickAnimations <> 1 THEN 32 ELSE 0 END)
@@ -535,6 +550,8 @@ SELECT '_displayPreferencesDirtyMembers', (CASE WHEN displayPreferencesDirty = 1
         | (CASE WHEN mutedGenresInSearch <> 0 THEN 512 ELSE 0 END))) ELSE 0 END) | 4
 FROM appSettings WHERE id = 0;
 UPDATE appSettings SET region = :region, displayPreferencesUpdatedAtEpochMs = max(:nowEpochMs, coalesce(displayPreferencesUpdatedAtEpochMs, 0) + 1), displayPreferencesDirty = 1 WHERE id = 0;
+-- A choice, even of the seeded value: the region is no longer the device's seed (#1304).
+DELETE FROM syncCursor WHERE tableName = '_regionSeeded';
 }
 
 updateAnimationsEnabledStamped {
@@ -545,7 +562,7 @@ INSERT OR REPLACE INTO syncCursor(tableName, seq)
 SELECT '_displayPreferencesDirtyMembers', (CASE WHEN displayPreferencesDirty = 1 THEN coalesce((SELECT seq FROM syncCursor WHERE tableName = '_displayPreferencesDirtyMembers'),
         ((CASE WHEN theme <> 'SYSTEM' THEN 1 ELSE 0 END)
         | (CASE WHEN language <> '' THEN 2 ELSE 0 END)
-        | (CASE WHEN region <> 'US' THEN 4 ELSE 0 END)
+        | (CASE WHEN region <> 'US' AND NOT EXISTS (SELECT 1 FROM syncCursor WHERE tableName = '_regionSeeded') THEN 4 ELSE 0 END)
         | (CASE WHEN animationsEnabled <> 1 THEN 8 ELSE 0 END)
         | (CASE WHEN triageDeckAnimations <> 1 THEN 16 ELSE 0 END)
         | (CASE WHEN tickAnimations <> 1 THEN 32 ELSE 0 END)
@@ -565,7 +582,7 @@ INSERT OR REPLACE INTO syncCursor(tableName, seq)
 SELECT '_displayPreferencesDirtyMembers', (CASE WHEN displayPreferencesDirty = 1 THEN coalesce((SELECT seq FROM syncCursor WHERE tableName = '_displayPreferencesDirtyMembers'),
         ((CASE WHEN theme <> 'SYSTEM' THEN 1 ELSE 0 END)
         | (CASE WHEN language <> '' THEN 2 ELSE 0 END)
-        | (CASE WHEN region <> 'US' THEN 4 ELSE 0 END)
+        | (CASE WHEN region <> 'US' AND NOT EXISTS (SELECT 1 FROM syncCursor WHERE tableName = '_regionSeeded') THEN 4 ELSE 0 END)
         | (CASE WHEN animationsEnabled <> 1 THEN 8 ELSE 0 END)
         | (CASE WHEN triageDeckAnimations <> 1 THEN 16 ELSE 0 END)
         | (CASE WHEN tickAnimations <> 1 THEN 32 ELSE 0 END)
@@ -585,7 +602,7 @@ INSERT OR REPLACE INTO syncCursor(tableName, seq)
 SELECT '_displayPreferencesDirtyMembers', (CASE WHEN displayPreferencesDirty = 1 THEN coalesce((SELECT seq FROM syncCursor WHERE tableName = '_displayPreferencesDirtyMembers'),
         ((CASE WHEN theme <> 'SYSTEM' THEN 1 ELSE 0 END)
         | (CASE WHEN language <> '' THEN 2 ELSE 0 END)
-        | (CASE WHEN region <> 'US' THEN 4 ELSE 0 END)
+        | (CASE WHEN region <> 'US' AND NOT EXISTS (SELECT 1 FROM syncCursor WHERE tableName = '_regionSeeded') THEN 4 ELSE 0 END)
         | (CASE WHEN animationsEnabled <> 1 THEN 8 ELSE 0 END)
         | (CASE WHEN triageDeckAnimations <> 1 THEN 16 ELSE 0 END)
         | (CASE WHEN tickAnimations <> 1 THEN 32 ELSE 0 END)
@@ -605,7 +622,7 @@ INSERT OR REPLACE INTO syncCursor(tableName, seq)
 SELECT '_displayPreferencesDirtyMembers', (CASE WHEN displayPreferencesDirty = 1 THEN coalesce((SELECT seq FROM syncCursor WHERE tableName = '_displayPreferencesDirtyMembers'),
         ((CASE WHEN theme <> 'SYSTEM' THEN 1 ELSE 0 END)
         | (CASE WHEN language <> '' THEN 2 ELSE 0 END)
-        | (CASE WHEN region <> 'US' THEN 4 ELSE 0 END)
+        | (CASE WHEN region <> 'US' AND NOT EXISTS (SELECT 1 FROM syncCursor WHERE tableName = '_regionSeeded') THEN 4 ELSE 0 END)
         | (CASE WHEN animationsEnabled <> 1 THEN 8 ELSE 0 END)
         | (CASE WHEN triageDeckAnimations <> 1 THEN 16 ELSE 0 END)
         | (CASE WHEN tickAnimations <> 1 THEN 32 ELSE 0 END)
@@ -625,7 +642,7 @@ INSERT OR REPLACE INTO syncCursor(tableName, seq)
 SELECT '_displayPreferencesDirtyMembers', (CASE WHEN displayPreferencesDirty = 1 THEN coalesce((SELECT seq FROM syncCursor WHERE tableName = '_displayPreferencesDirtyMembers'),
         ((CASE WHEN theme <> 'SYSTEM' THEN 1 ELSE 0 END)
         | (CASE WHEN language <> '' THEN 2 ELSE 0 END)
-        | (CASE WHEN region <> 'US' THEN 4 ELSE 0 END)
+        | (CASE WHEN region <> 'US' AND NOT EXISTS (SELECT 1 FROM syncCursor WHERE tableName = '_regionSeeded') THEN 4 ELSE 0 END)
         | (CASE WHEN animationsEnabled <> 1 THEN 8 ELSE 0 END)
         | (CASE WHEN triageDeckAnimations <> 1 THEN 16 ELSE 0 END)
         | (CASE WHEN tickAnimations <> 1 THEN 32 ELSE 0 END)
@@ -645,7 +662,7 @@ INSERT OR REPLACE INTO syncCursor(tableName, seq)
 SELECT '_displayPreferencesDirtyMembers', (CASE WHEN displayPreferencesDirty = 1 THEN coalesce((SELECT seq FROM syncCursor WHERE tableName = '_displayPreferencesDirtyMembers'),
         ((CASE WHEN theme <> 'SYSTEM' THEN 1 ELSE 0 END)
         | (CASE WHEN language <> '' THEN 2 ELSE 0 END)
-        | (CASE WHEN region <> 'US' THEN 4 ELSE 0 END)
+        | (CASE WHEN region <> 'US' AND NOT EXISTS (SELECT 1 FROM syncCursor WHERE tableName = '_regionSeeded') THEN 4 ELSE 0 END)
         | (CASE WHEN animationsEnabled <> 1 THEN 8 ELSE 0 END)
         | (CASE WHEN triageDeckAnimations <> 1 THEN 16 ELSE 0 END)
         | (CASE WHEN tickAnimations <> 1 THEN 32 ELSE 0 END)
@@ -665,7 +682,7 @@ INSERT OR REPLACE INTO syncCursor(tableName, seq)
 SELECT '_displayPreferencesDirtyMembers', (CASE WHEN displayPreferencesDirty = 1 THEN coalesce((SELECT seq FROM syncCursor WHERE tableName = '_displayPreferencesDirtyMembers'),
         ((CASE WHEN theme <> 'SYSTEM' THEN 1 ELSE 0 END)
         | (CASE WHEN language <> '' THEN 2 ELSE 0 END)
-        | (CASE WHEN region <> 'US' THEN 4 ELSE 0 END)
+        | (CASE WHEN region <> 'US' AND NOT EXISTS (SELECT 1 FROM syncCursor WHERE tableName = '_regionSeeded') THEN 4 ELSE 0 END)
         | (CASE WHEN animationsEnabled <> 1 THEN 8 ELSE 0 END)
         | (CASE WHEN triageDeckAnimations <> 1 THEN 16 ELSE 0 END)
         | (CASE WHEN tickAnimations <> 1 THEN 32 ELSE 0 END)
@@ -705,7 +722,7 @@ INSERT OR REPLACE INTO syncCursor(tableName, seq)
 SELECT '_displayPreferencesDirtyMembers', CASE WHEN :isDirty THEN (CASE WHEN displayPreferencesDirty = 1 THEN coalesce((SELECT seq FROM syncCursor WHERE tableName = '_displayPreferencesDirtyMembers'),
         ((CASE WHEN theme <> 'SYSTEM' THEN 1 ELSE 0 END)
         | (CASE WHEN language <> '' THEN 2 ELSE 0 END)
-        | (CASE WHEN region <> 'US' THEN 4 ELSE 0 END)
+        | (CASE WHEN region <> 'US' AND NOT EXISTS (SELECT 1 FROM syncCursor WHERE tableName = '_regionSeeded') THEN 4 ELSE 0 END)
         | (CASE WHEN animationsEnabled <> 1 THEN 8 ELSE 0 END)
         | (CASE WHEN triageDeckAnimations <> 1 THEN 16 ELSE 0 END)
         | (CASE WHEN tickAnimations <> 1 THEN 32 ELSE 0 END)
@@ -725,6 +742,9 @@ SELECT '_displayPreferencesDirtyMembers', CASE WHEN :isDirty THEN (CASE WHEN dis
         | (CASE WHEN mutedGenresInSearch <> :mutedGenresInSearch THEN 512 ELSE 0 END)
         ELSE 0 END
 FROM appSettings WHERE id = 0;
+-- A region this write changes is the account's or the backup's, no longer the device's seed (#1304). One it keeps
+-- (a legacy restore that left the seed in place) stays a seed.
+DELETE FROM syncCursor WHERE tableName = '_regionSeeded' AND EXISTS (SELECT 1 FROM appSettings WHERE id = 0 AND region <> :region);
 UPDATE appSettings
 SET theme = :theme,
     language = :language,
@@ -764,7 +784,7 @@ selectDisplayPreferencesIfDirty:
 SELECT *, (CASE WHEN displayPreferencesDirty = 1 THEN coalesce((SELECT seq FROM syncCursor WHERE tableName = '_displayPreferencesDirtyMembers'),
         ((CASE WHEN theme <> 'SYSTEM' THEN 1 ELSE 0 END)
         | (CASE WHEN language <> '' THEN 2 ELSE 0 END)
-        | (CASE WHEN region <> 'US' THEN 4 ELSE 0 END)
+        | (CASE WHEN region <> 'US' AND NOT EXISTS (SELECT 1 FROM syncCursor WHERE tableName = '_regionSeeded') THEN 4 ELSE 0 END)
         | (CASE WHEN animationsEnabled <> 1 THEN 8 ELSE 0 END)
         | (CASE WHEN triageDeckAnimations <> 1 THEN 16 ELSE 0 END)
         | (CASE WHEN tickAnimations <> 1 THEN 32 ELSE 0 END)
@@ -795,7 +815,7 @@ selectDisplayPreferencesDirtyMembers:
 SELECT (CASE WHEN displayPreferencesDirty = 1 THEN coalesce((SELECT seq FROM syncCursor WHERE tableName = '_displayPreferencesDirtyMembers'),
         ((CASE WHEN theme <> 'SYSTEM' THEN 1 ELSE 0 END)
         | (CASE WHEN language <> '' THEN 2 ELSE 0 END)
-        | (CASE WHEN region <> 'US' THEN 4 ELSE 0 END)
+        | (CASE WHEN region <> 'US' AND NOT EXISTS (SELECT 1 FROM syncCursor WHERE tableName = '_regionSeeded') THEN 4 ELSE 0 END)
         | (CASE WHEN animationsEnabled <> 1 THEN 8 ELSE 0 END)
         | (CASE WHEN triageDeckAnimations <> 1 THEN 16 ELSE 0 END)
         | (CASE WHEN tickAnimations <> 1 THEN 32 ELSE 0 END)
@@ -814,7 +834,7 @@ FROM appSettings WHERE id = 0;
 -- not a change (ADR 0036), so it neither refuses the acknowledgement nor takes the sent value, whether or not the
 -- member was already marked in what was sent, and whether the mask is stored or derived from values (a group
 -- dirtied before members were tracked). A restore that changes it marks it since the read, so it stays dirty (#801).
-markDisplayPreferencesPushed:
+markDisplayPreferencesPushed {
 UPDATE appSettings
 SET theme = :theme,
     language = :language,
@@ -833,7 +853,7 @@ WHERE id = 0
   AND ((CASE WHEN displayPreferencesDirty = 1 THEN coalesce((SELECT seq FROM syncCursor WHERE tableName = '_displayPreferencesDirtyMembers'),
         ((CASE WHEN theme <> 'SYSTEM' THEN 1 ELSE 0 END)
         | (CASE WHEN language <> '' THEN 2 ELSE 0 END)
-        | (CASE WHEN region <> 'US' THEN 4 ELSE 0 END)
+        | (CASE WHEN region <> 'US' AND NOT EXISTS (SELECT 1 FROM syncCursor WHERE tableName = '_regionSeeded') THEN 4 ELSE 0 END)
         | (CASE WHEN animationsEnabled <> 1 THEN 8 ELSE 0 END)
         | (CASE WHEN triageDeckAnimations <> 1 THEN 16 ELSE 0 END)
         | (CASE WHEN tickAnimations <> 1 THEN 32 ELSE 0 END)
@@ -851,6 +871,9 @@ WHERE id = 0
   AND triageSnoozePeriod = :readTriageSnoozePeriod
   AND triageSnoozePlacement = :readTriageSnoozePlacement
   AND mutedGenresInSearch = :readMutedGenresInSearch;
+-- The account's region, taken over the seed, is no longer the device's seed (#1304).
+DELETE FROM syncCursor WHERE tableName = '_regionSeeded' AND EXISTS (SELECT 1 FROM appSettings WHERE id = 0 AND region = :region AND region <> :readRegion);
+}
 
 -- Which members were marked since the engine read the dirty group for a push (#801): every write that marks a member
 -- also ORs its bit into the reserved `syncCursor` row '_displayPreferencesMarkedSinceRead', and this empties it just
@@ -883,7 +906,7 @@ INSERT OR REPLACE INTO syncCursor(tableName, seq)
 SELECT '_displayPreferencesDirtyMembers', (CASE WHEN displayPreferencesDirty = 1 THEN coalesce((SELECT seq FROM syncCursor WHERE tableName = '_displayPreferencesDirtyMembers'),
         ((CASE WHEN theme <> 'SYSTEM' THEN 1 ELSE 0 END)
         | (CASE WHEN language <> '' THEN 2 ELSE 0 END)
-        | (CASE WHEN region <> 'US' THEN 4 ELSE 0 END)
+        | (CASE WHEN region <> 'US' AND NOT EXISTS (SELECT 1 FROM syncCursor WHERE tableName = '_regionSeeded') THEN 4 ELSE 0 END)
         | (CASE WHEN animationsEnabled <> 1 THEN 8 ELSE 0 END)
         | (CASE WHEN triageDeckAnimations <> 1 THEN 16 ELSE 0 END)
         | (CASE WHEN tickAnimations <> 1 THEN 32 ELSE 0 END)
@@ -892,7 +915,7 @@ SELECT '_displayPreferencesDirtyMembers', (CASE WHEN displayPreferencesDirty = 1
         | (CASE WHEN triageSnoozePlacement <> 'MIXED_IN' THEN 256 ELSE 0 END)
         | (CASE WHEN mutedGenresInSearch <> 0 THEN 512 ELSE 0 END))) ELSE 0 END) | ((CASE WHEN theme <> 'SYSTEM' THEN 1 ELSE 0 END)
         | (CASE WHEN language <> '' THEN 2 ELSE 0 END)
-        | (CASE WHEN region <> 'US' THEN 4 ELSE 0 END)
+        | (CASE WHEN region <> 'US' AND NOT EXISTS (SELECT 1 FROM syncCursor WHERE tableName = '_regionSeeded') THEN 4 ELSE 0 END)
         | (CASE WHEN animationsEnabled <> 1 THEN 8 ELSE 0 END)
         | (CASE WHEN triageDeckAnimations <> 1 THEN 16 ELSE 0 END)
         | (CASE WHEN tickAnimations <> 1 THEN 32 ELSE 0 END)
@@ -909,7 +932,7 @@ UPDATE appSettings SET displayPreferencesDirty = 1 WHERE id = 0 AND displayPrefe
 -- "Replace with <account>'s library" (DiscardLocalData): the group goes back to the first-run values
 -- and no stamp, so the account's copy is what the next pull writes and nothing of the old account stays.
 -- Device switches are not touched; they were never the account's.
-resetDisplayPreferences:
+resetDisplayPreferences {
 UPDATE appSettings
 SET theme = 'SYSTEM',
     language = '',
@@ -924,3 +947,5 @@ SET theme = 'SYSTEM',
     displayPreferencesUpdatedAtEpochMs = NULL,
     displayPreferencesDirty = 0
 WHERE id = 0;
+DELETE FROM syncCursor WHERE tableName = '_regionSeeded';
+}

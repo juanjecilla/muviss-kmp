@@ -205,7 +205,7 @@ class SqlDelightSettingsRepository(
 
     // `observeSettings()` calls this from `onStart`, which runs in the collector's context. A main-dispatcher
     // collector therefore needs the IO boundary here, not only on the upstream query.
-    private suspend fun ensureRow() = withContext(dispatchers.io) { settingsQueries.ensureRowForRegion(newRowRegion()) }
+    private suspend fun ensureRow() = withContext(dispatchers.io) { settingsQueries.ensureRowForRegion(newRowRegion()).await() }
 
     /**
      * The settings row and the Muted Genres from one statement, so the flow never pairs them from different writes

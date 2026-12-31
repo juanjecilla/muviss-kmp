@@ -613,6 +613,17 @@ to the marks; a group that is already dirty keeps the marks it has, including
 one on a member changed back to its first-run value, so that member still
 keeps its local value at the next merge.
 
+A fresh install's region is seeded from the device (#1304), and the seed is
+not a choice. A third reserved row, `_regionSeeded`, says so: the row that
+creates the settings row writes it when the seed is not `US`, and every write
+that changes the region removes it (a region setter, a restore or pull that
+moves it, a landed push that took the account's region, discarding local
+data). While it exists, every value-derived mask leaves the region bit out, so
+owner adoption never offers the seed over the account's region, and a legacy
+restore fills the region as it fills `US`. The group stamp cannot carry this:
+any other preference moves it. `resetCursors` keeps the row; Delete all data
+removes it and the re-seeded row writes it again.
+
 One cost is accepted: an unsent edit to one member is replaced by an account
 group that is newer than it, because the group is one row with one stamp.
 
