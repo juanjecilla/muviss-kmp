@@ -212,8 +212,10 @@ class DiscoverFeed(
      * age, as [forced] does for all of them, so a failed Refresh inside the TTL is retried on reconnection (#406).
      * [onFailure] is called with each genre as its request fails, before the run returns, so a caller that is cancelled
      * part-way through keeps the failures it has already seen.
+     * [onSuccess] is called with each genre as its fresh page is answered and stored, so a caller that is cancelled
+     * part-way through clears the debt of the genres it already has, and keeps the debt of the rest.
      */
-    @Suppress("LongParameterList") // Each argument is one input of the run; the callback is the one added for #406's cancelled-run debt.
+    @Suppress("LongParameterList") // Each argument is one input of the run; the callbacks are the ones added for #406's cancelled-run debt.
     suspend fun tastePicks(
         run: DiscoverRun,
         genres: List<GenreKey>,
@@ -221,6 +223,7 @@ class DiscoverFeed(
         forced: Boolean = false,
         mustAsk: Set<GenreKey> = emptySet(),
         onFailure: (GenreKey) -> Unit = {},
+        onSuccess: (GenreKey) -> Unit = {},
     ): TasteRefresh {
         val picks = mutableListOf<MediaSummary>()
         val failed = mutableSetOf<GenreKey>()
@@ -233,7 +236,10 @@ class DiscoverFeed(
                 continue
             }
             val fetched = repository.discover(genre.type, page = 1, genreId = genre.id, excludedGenreIds = muted.forType(genre.type), fresh = true)
-                .onSuccess { result -> erasures.write(run.erasure) { cache.saveTasteGenre(genre, result, now, run.language) } }
+                .onSuccess { result ->
+                    erasures.write(run.erasure) { cache.saveTasteGenre(genre, result, now, run.language) }
+                    onSuccess(genre)
+                }
             fetched.onSuccess { picks += it.items }.onFailure {
                 failed += genre
                 onFailure(genre)

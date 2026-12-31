@@ -498,6 +498,21 @@ class ForYouTasteTest {
             ),
         ),
         Row(
+            name = "a genre that answers in a run cancelled by a later genre's pending request is not asked again by the replacement",
+            // Both genres fail first. On reconnection 28 answers (request 3) and 35 is held (request 4, not counted until it answers).
+            start = Start(emptyList(), liked = listOf("movie:28", "movie:35"), held = true, holdFrom = 4),
+            answer = { n -> if (n <= 2) Result.failure(MetadataError.Offline()) else page("taste-28") },
+            steps = listOf(
+                Step("28 and 35 fail: the row settles empty", ids = emptyList(), skeleton = false, genreRequests = 2),
+                Step("the reconnection: 28 answers, 35 is pending, nothing shows yet", ids = emptyList(), skeleton = true, genreRequests = 3) { reconnect() },
+                // 35 is dropped while held: the replacement shows 28's fresh copy and must not ask for 28 again.
+                Step("the replacement reads 28's stored page and asks nothing", ids = listOf("taste-28"), skeleton = false, genreRequests = 3) {
+                    hold = null
+                    taste.state.value = listOf(TasteItem(TasteKind.GENRE, "movie:28", "movie:28"))
+                },
+            ),
+        ),
+        Row(
             name = "a failed genre request is retried on reconnection, once it answers no reconnection asks again",
             start = Start(emptyList()),
             answer = { n -> if (n == 1) Result.failure(MetadataError.Offline()) else page("taste-28") },
