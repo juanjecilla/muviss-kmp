@@ -155,7 +155,10 @@ class LocalDataEraserTest {
         ).deleteAllData()
         advanceUntilIdle()
 
-        assertEquals(null, database.appSettingsQueries.selectSettings().awaitAsOneOrNull())
+        // The row comes back as a fresh install's (#1304), and the tap parked before the erase did not land on it (#82).
+        val row = database.appSettingsQueries.selectSettings().awaitAsOne()
+        assertEquals(false, row.deviceBackupEnabled)
+        assertEquals(null, row.displayPreferencesUpdatedAtEpochMs)
         // The one row the erase writes: when it ran, so a tap in another process made before it is dropped (#82).
         assertTrue(database.localEraseQueries.selectLastErase().awaitAsOneOrNull() != null, "Delete all data stamps localErase")
     }

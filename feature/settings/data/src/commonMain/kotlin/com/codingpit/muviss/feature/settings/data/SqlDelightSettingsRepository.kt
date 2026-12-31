@@ -26,6 +26,7 @@ import com.codingpit.muviss.feature.settings.domain.AppTheme
 import com.codingpit.muviss.feature.settings.domain.MutedGenreEntry
 import com.codingpit.muviss.feature.settings.domain.MutedGenresCodec
 import com.codingpit.muviss.feature.settings.domain.SettingsRepository
+import com.codingpit.muviss.feature.settings.domain.SupportedLocales
 import com.codingpit.muviss.models.GenreKey
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
@@ -77,6 +78,8 @@ class SqlDelightSettingsRepository(
     private val appVersion: AppVersion,
     private val database: MuvissDatabase,
     private val deviceBackupWrites: DeviceBackupWrites = DeviceBackupWrites(),
+    /** The region a row this repository creates starts on (#1304); the default is what an unsupported device gets. */
+    private val newRowRegion: () -> String = { SupportedLocales.DEFAULT_REGION },
 ) : SettingsRepository {
 
     private val json = Json { prettyPrint = true }
@@ -202,7 +205,7 @@ class SqlDelightSettingsRepository(
 
     // `observeSettings()` calls this from `onStart`, which runs in the collector's context. A main-dispatcher
     // collector therefore needs the IO boundary here, not only on the upstream query.
-    private suspend fun ensureRow() = withContext(dispatchers.io) { settingsQueries.ensureRow() }
+    private suspend fun ensureRow() = withContext(dispatchers.io) { settingsQueries.ensureRowForRegion(newRowRegion()) }
 
     /**
      * The settings row and the Muted Genres from one statement, so the flow never pairs them from different writes

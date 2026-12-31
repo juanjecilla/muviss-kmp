@@ -17,6 +17,7 @@ import com.codingpit.muviss.feature.settings.data.DeviceBackupWrites
 import com.codingpit.muviss.feature.settings.data.ExportQueries
 import com.codingpit.muviss.feature.settings.data.GitHubLatestRelease
 import com.codingpit.muviss.feature.settings.data.MutedGenresSession
+import com.codingpit.muviss.feature.settings.data.NewRowRegion
 import com.codingpit.muviss.feature.settings.data.OwnTmdbKeySettings
 import com.codingpit.muviss.feature.settings.data.RegistryImportMediaDetailsSource
 import com.codingpit.muviss.feature.settings.data.SettingsLocaleSync
@@ -102,6 +103,7 @@ val settingsDataModule: Module = module {
             get(),
             get<MuvissDatabase>(),
             get(),
+            { get<NewRowRegion>().invoke() },
         )
     }
     single { DeviceBackupWrites(get()) }
@@ -118,7 +120,10 @@ val settingsDataModule: Module = module {
     factory { LoadServiceCatalogUseCase(get()) }
     single<SettingsApi> { DefaultSettingsApi(get(), get(), get(), get(), get()) }
     single<BackupRestorer> { SqlDelightBackupRestorer(get(), get(), get()) }
-    single<LocalDataEraser> { SqlDelightLocalDataEraser(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
+    single { NewRowRegion(get()) }
+    single<LocalDataEraser> {
+        SqlDelightLocalDataEraser(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), newRowRegion = { get<NewRowRegion>().invoke() })
+    }
     single<TmdbKeyApi> { OwnTmdbKeySettings(get()) }
     single<TasteProfileRepository> { SqlDelightTasteProfileRepository(get<MuvissDatabase>().tasteProfileQueries, get(), get()) }
     factory { ObserveTasteProfileUseCase(get(), mutedGenreKeys(get())) }
