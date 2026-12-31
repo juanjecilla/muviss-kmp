@@ -41,14 +41,16 @@ class WatchProviderCatalogTest {
     }
 
     @Test
-    fun each_media_type_is_cut_to_the_limit_before_merging() = runTest {
-        val movies = (11..15).map { provider(it, "Movie service $it") }
-        val series = (16..20).map { provider(it, "Series service $it") }
+    fun the_whole_catalogue_is_kept_minus_the_storefronts_and_nothing_is_cut_per_media_type() = runTest {
+        // #1286: "More services" shows TMDB's full list, storefronts and channels included, minus the transactional
+        // storefronts of TRANSACTIONAL_STOREFRONTS (#1287, owner ruling). Ids 2, 3 and 10 are dropped; nothing else is cut.
+        val movies = (1..45).map { provider(it, "Movie service $it") }
+        val series = (46..50).map { provider(it, "Series service $it") }
         val catalog = FakeWatchProviderCatalog(mapOf("US:movie" to movies, "US:tv" to series))
 
-        val items = LoadServiceCatalogUseCase(catalog, perType = 2)("US").getOrThrow()
+        val items = LoadServiceCatalogUseCase(catalog)("US").getOrThrow()
 
-        assertEquals(listOf("11", "12", "16", "17"), items.map { it.value })
+        assertEquals((1..50).filterNot { it in setOf(2, 3, 10) }.map { it.toString() }, items.map { it.value })
     }
 
     @Test
@@ -307,13 +309,13 @@ class WatchProviderCatalogTest {
     }
 
     @Test
-    fun a_transactional_storefront_is_not_offered_and_does_not_use_up_the_cut() = runTest {
-        // "Apple TV Store" (2) rents and sells only; with a cut of two it must not take a place from a streaming service.
+    fun a_transactional_storefront_is_not_offered() = runTest {
+        // "Apple TV Store" (2) and "Google Play Movies" (3) rent and sell only; the streaming services stay.
         val catalog = FakeWatchProviderCatalog(
             mapOf("US:movie" to listOf(provider(2, "Apple TV Store"), provider(8, "Netflix"), provider(9, "Amazon Prime Video"), provider(3, "Google Play Movies"))),
         )
 
-        val items = LoadServiceCatalogUseCase(catalog, perType = 2)("US").getOrThrow()
+        val items = LoadServiceCatalogUseCase(catalog)("US").getOrThrow()
 
         assertEquals(listOf("8", "9"), items.map { it.value })
     }
