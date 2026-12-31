@@ -3,6 +3,7 @@ package com.codingpit.muviss.feature.settings.data.di
 import com.codingpit.muviss.core.common.flags.FeatureFlags
 import com.codingpit.muviss.core.common.review.ReviewLedger
 import com.codingpit.muviss.core.database.MuvissDatabase
+import com.codingpit.muviss.core.database.NewRowRegionSource
 import com.codingpit.muviss.core.network.MetadataLocale
 import com.codingpit.muviss.core.network.MutableMetadataLocale
 import com.codingpit.muviss.feature.nextpick.api.NextPickPreferences
@@ -103,7 +104,7 @@ val settingsDataModule: Module = module {
             get(),
             get<MuvissDatabase>(),
             get(),
-            { get<NewRowRegion>().invoke() },
+            { get<NewRowRegionSource>().region() },
         )
     }
     single { DeviceBackupWrites(get()) }
@@ -120,9 +121,9 @@ val settingsDataModule: Module = module {
     factory { LoadServiceCatalogUseCase(get()) }
     single<SettingsApi> { DefaultSettingsApi(get(), get(), get(), get(), get()) }
     single<BackupRestorer> { SqlDelightBackupRestorer(get(), get(), get()) }
-    single { NewRowRegion(get()) }
+    single<NewRowRegionSource> { NewRowRegion(get()) }
     single<LocalDataEraser> {
-        SqlDelightLocalDataEraser(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), newRowRegion = { get<NewRowRegion>().invoke() })
+        SqlDelightLocalDataEraser(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), newRowRegion = { get<NewRowRegionSource>().region() })
     }
     single<TmdbKeyApi> { OwnTmdbKeySettings(get()) }
     single<TasteProfileRepository> { SqlDelightTasteProfileRepository(get<MuvissDatabase>().tasteProfileQueries, get(), get()) }
