@@ -112,9 +112,26 @@ data class SearchUiState(
      * The screen says so, with a retry, instead of passing an old copy off as current.
      */
     val discoverSaved: Boolean = false,
+    /**
+     * A page of the open browse has answered since its results were last cleared. Without it, an empty [genreResults]
+     * could be an answer or a first page that never arrived (cancelled offline, or invalidated), and only an answer may
+     * say that nothing is there.
+     */
+    val browseAnswered: Boolean = false,
+    /** The device has a network, as the connectivity monitor last said. Starts false, like the ViewModel's own mark. */
+    val online: Boolean = false,
 ) {
     val canLoadMoreResults: Boolean get() = resultsPage < resultsTotalPages
     val canLoadMoreGenreResults: Boolean get() = genrePage < genreTotalPages
+
+    private val browseSettledEmpty: Boolean
+        get() = (mode == SearchMode.GENRE_BROWSE || mode == SearchMode.SERVICE_BROWSE) && genreResults.isEmpty() && !loading && error == null
+
+    /** A browse page answered and nothing in it is shown: the "no titles" message. Never for a page that did not answer. */
+    val showsBrowseEmpty: Boolean get() = browseSettledEmpty && browseAnswered
+
+    /** An "On my services" browse whose first page never answered, and the device is offline: say so instead (#1136). */
+    val showsBrowseOffline: Boolean get() = browseSettledEmpty && !browseAnswered && !online && mode == SearchMode.SERVICE_BROWSE
 
     /** The "For you" row is a placeholder: its titles have not arrived and the library has seeds to fetch them from. */
     val forYouSkeleton: Boolean get() = forYou.isEmpty() && hasForYouSeeds && forYouLoading
@@ -343,7 +360,7 @@ class SearchViewModel(
             .distinctUntilChanged()
             .onEach { isOnline ->
                 online = isOnline
-                _state.update { it.copy(servicesAvailable = servicesOffered()) }
+                _state.update { it.copy(servicesAvailable = servicesOffered(), online = isOnline) }
                 reloadServiceShelf()
                 // An open browse was left as it was while offline. It loads again now, on the current muting. A typed query
                 // still inside its debounce is not reloaded: reload() would cancel that pending search and nothing would run it.
@@ -355,7 +372,10 @@ class SearchViewModel(
         connectivity.reconnections()
             .onEach {
                 reconnections++
-                if (showsFailure()) reload() else reconnectedBeforeFailure = true
+                // An open services browse is reloaded by the connectivity collector above on every reconnection; a second
+                // reload here would ask its first page twice. Its failure still gets the one remembered retry.
+                val browseReloaded = _state.value.mode == SearchMode.SERVICE_BROWSE && !searchPending()
+                if (showsFailure() && !browseReloaded) reload() else reconnectedBeforeFailure = true
                 // A seed still owed (its request failed) is asked again now, whatever its copy's age (#924).
                 if (forYouOwed.isNotEmpty()) forYouAgain.update { it + 1 }
             }
@@ -402,13 +422,13 @@ class SearchViewModel(
                 searchPending(browsing) -> {
                     restartPaging()
                     browseRegion = null
-                    _state.update { it.copy(genreResults = emptyList(), genrePage = 1, genreTotalPages = 1) }
+                    _state.update { it.copy(genreResults = emptyList(), genrePage = 1, genreTotalPages = 1, browseAnswered = false) }
                 }
 
                 type == null || !servicesOffered() -> clearGenre()
 
                 else -> {
-                    _state.update { it.copy(genreResults = emptyList(), genrePage = 1, genreTotalPages = 1) }
+                    _state.update { it.copy(genreResults = emptyList(), genrePage = 1, genreTotalPages = 1, browseAnswered = false) }
                     selectServices(type)
                 }
             }
@@ -466,7 +486,7 @@ class SearchViewModel(
             discoverMedia(type, page = 1, genreId = genre.id, excludedGenreIds = muted.forType(type)).fold(
                 onSuccess = { page ->
                     _state.update {
-                        it.copy(loading = false, genreResults = page.items.filterNot(muted::hides), genrePage = page.page, genreTotalPages = page.totalPages)
+                        it.copy(loading = false, genreResults = page.items.filterNot(muted::hides), genrePage = page.page, genreTotalPages = page.totalPages, browseAnswered = true)
                     }
                 },
                 onFailure = { e -> _state.update { it.copy(loading = false, error = e.toUiText(UiText.Resource(Res.string.error_generic))) } },
@@ -479,7 +499,8 @@ class SearchViewModel(
         val ids = services
         if (!online && _state.value.mode == SearchMode.SERVICE_BROWSE) {
             // Offline, an open browse keeps its titles, but titles the current muting hides must leave it. A pending request
-            // is cancelled: its answer would use the muting it started with. Reconnection loads the browse again.
+            // is cancelled: its answer would use the muting it started with. Reconnection loads the browse again. A first page
+            // that had not answered leaves nothing to keep: the screen says it is offline (showsBrowseOffline), not "no titles".
             val muted = muting.effective.without(type, null)
             loadJob?.cancel()
             restartPaging()
@@ -510,7 +531,7 @@ class SearchViewModel(
             discoverMedia.onServices(type, page = 1, services = ids, excludedGenreIds = muted.forType(type), region = askIn).fold(
                 onSuccess = { page ->
                     _state.update {
-                        it.copy(loading = false, genreResults = page.items.filterNot(muted::hides), genrePage = page.page, genreTotalPages = page.totalPages)
+                        it.copy(loading = false, genreResults = page.items.filterNot(muted::hides), genrePage = page.page, genreTotalPages = page.totalPages, browseAnswered = true)
                     }
                 },
                 onFailure = { e -> _state.update { it.copy(loading = false, error = e.toUiText(UiText.Resource(Res.string.error_generic))) } },
@@ -585,6 +606,7 @@ class SearchViewModel(
                 genreResults = emptyList(),
                 genrePage = 1,
                 genreTotalPages = 1,
+                browseAnswered = false,
                 loading = false,
             )
         }

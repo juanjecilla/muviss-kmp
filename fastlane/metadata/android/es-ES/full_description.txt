@@ -3,8 +3,8 @@ Muviss es un gestor privado para seguir películas y series. Marca los episodios
 SIGUE LO QUE VES
 • Busca cualquier película o serie, con carátulas, sinopsis, guía completa de episodios y dónde verla.
 • Toca un póster, un fondo o el fotograma de un episodio para verlo a pantalla completa: desliza entre imágenes del mismo tipo y pellizca o toca dos veces para ampliar.
-• Mira quién sale en una película o serie y quién la hizo. Abre a cualquier persona para ver su biografía y el resto de su trabajo, con los títulos que ya tienes marcados. Títulos y personas también enlazan con IMDb, Wikipedia y TMDB cuando los tienen.
-• Marca episodios uno a uno, o una temporada entera ya emitida de golpe. Si marcas algo que aún no tienes, se añade a tu biblioteca. Abre cualquier episodio emitido para marcarlo como visto o apuntar un nuevo visionado: si la serie aún no está en tu biblioteca, se añade sola.
+• Mira quién sale en una película o serie y quién la hizo. Abre a cualquier persona para ver su biografía y el resto de su trabajo, con los títulos que ya tienes marcados. Títulos y personas enlazan con IMDb, Wikipedia y TMDB si tienen ficha allí.
+• Marca episodios uno a uno, o una temporada entera ya emitida de golpe. Si marcas algo que aún no tienes, se añade a tu biblioteca. Abre cualquier episodio emitido para marcarlo como visto o apuntar un nuevo visionado: si la serie no está en tu biblioteca, se añade sola.
 • Los especiales tienen apartado. Solo cuentan para el progreso si lo activas en Ajustes.
 • Estado automático: Sin empezar, Viéndose, Visto o Terminado, según lo visto y si la serie sigue en emisión. Nunca lo marcas a mano.
 • ¿Vuelves a ver algo? Se guarda cada visionado, no solo el primero.
@@ -13,15 +13,15 @@ SIGUE LO QUE VES
 SABE QUÉ VIENE AHORA
 • A continuación: todas las series que sigues, con su próximo episodio sin ver y un toque para marcarlo. Con los especiales contados, una serie con solo especiales emitidos sin ver sigue ahí; puedes ocultarlas en Ajustes.
 • Próximos estrenos: las fechas de emisión de tus series, día a día.
-• Avisos cuando se emite algo que sigues: desactivados hasta que los actives, en una breve introducción o en Ajustes.
+• Avisos cuando se emite algo que sigues: desactivados hasta que los actives al empezar o en Ajustes.
 • Un widget en la pantalla de inicio para tener el siguiente episodio a un toque.
-• ¿Has terminado algo, o no sabes qué ver? Unas preguntas dan con tu próxima elección, de tu lista o de títulos nuevos, con motivo. Con conexión, también busca algo parecido a lo último que terminaste. Sin conexión, elige de tu lista. En Ajustes eliges cuántas preguntas, cuántas opciones (una, lista corta o mazo de triaje) o apagas el aviso. Ahí dices qué te gusta: géneros, formatos, servicios (los de tu región si los hay; si no, una lista fija) y compañía.
+• ¿Has terminado algo, o no sabes qué ver? Unas preguntas dan con tu próxima elección, de tu lista o de títulos nuevos, con motivo. Con conexión, también busca algo como lo último que terminaste. Sin conexión, elige de tu lista. En Ajustes eliges cuántas preguntas, cuántas opciones (una, lista corta o mazo de triaje) o apagas el aviso. Ahí dices qué te gusta: géneros, formatos, servicios (los de tu región si los hay; si no, una lista fija) y compañía.
 
 LLENA TU BIBLIOTECA EN UN MOMENTO
 • Repasa títulos y decide con un toque: no es para mí, más tarde, viéndola o al día. ¿Aún no lo sabes? Pospónlo y volverá cuando tú digas.
 • Importa tu historial desde Trakt, TV Time o un archivo CSV.
-• Descubre géneros, lo más popular y sugerencias según tus gustos. Listas de géneros, lo popular y Para ti se abren sin conexión con lo último visto; Actualizar trae más sugerencias. En mis servicios, en línea.
-• Silencia los géneros que nunca ves. Entrevistas, noticias y telerrealidad no salen en las sugerencias por defecto; cámbialo en un paso breve al empezar o en Ajustes.
+• Descubre géneros, lo más popular y sugerencias según tus gustos. Géneros, lo popular y Para ti se abren sin conexión con lo último visto; Actualizar trae más sugerencias. Con conexión, En mis servicios muestra lo que hay en tus servicios.
+• Silencia los géneros que nunca ves. Entrevistas, noticias y telerrealidad no salen en las sugerencias por defecto; cámbialo al empezar o en Ajustes.
 
 CONOCE TUS HÁBITOS
 • Horas vistas, episodios vistos, géneros favoritos y rachas.
@@ -34,7 +34,7 @@ PRIVADO POR DISEÑO
 • Tu biblioteca vive en tu dispositivo y funciona sin conexión. Haz una copia en un archivo y restáurala en cualquier dispositivo.
 • Copia del dispositivo opcional: la copia de seguridad de tu teléfono lleva tu biblioteca a uno nuevo. Desactivada hasta que la actives al empezar o en Ajustes; Muviss nunca ve esa copia.
 
-¿Te falta algo, o algo falla? Pide una función o informa de un problema desde Ajustes: cada opción abre un formulario corto en tu navegador y tú decides qué escribir.
+¿Te falta algo, o algo falla? Pide una función o informa de un problema desde Ajustes: cada una abre un formulario corto en tu navegador y tú decides qué escribir.
 
 En español e inglés, con tema claro y oscuro, en móviles y tabletas.
 

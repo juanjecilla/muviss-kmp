@@ -32,6 +32,8 @@
     <string name="genre_empty_title">No titles found</string>
     <string name="genre_empty_body">Try another genre.</string>
     <string name="services_empty_body">None of your services has titles to show right now.</string>
+    <string name="services_offline_title">You're offline</string>
+    <string name="services_offline_body">On my services needs a connection. It loads when you're back online.</string>
     <string name="search_empty_title">No results</string>
     <string name="search_empty_body">Check the spelling or try a different title.</string>
 

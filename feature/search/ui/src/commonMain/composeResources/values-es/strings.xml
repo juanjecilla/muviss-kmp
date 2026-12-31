@@ -30,6 +30,8 @@
     <string name="genre_empty_title">No hay títulos</string>
     <string name="genre_empty_body">Prueba con otro género.</string>
     <string name="services_empty_body">Ninguno de tus servicios tiene títulos que mostrar ahora.</string>
+    <string name="services_offline_title">Sin conexión</string>
+    <string name="services_offline_body">En mis servicios necesita conexión. Se cargará cuando vuelvas a tenerla.</string>
     <string name="search_empty_title">Sin resultados</string>
     <string name="search_empty_body">Revisa cómo lo has escrito o prueba con otro título.</string>
 
