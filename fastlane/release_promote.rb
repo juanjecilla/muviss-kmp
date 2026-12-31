@@ -141,6 +141,11 @@ end
 
 class ReleasePromotion
   Outcome = Struct.new(:version, :step, :status, :reasons)
+  # A production write the fresh marker read refused (#1606): status is :retired, or :held when the marker cannot be
+  # read. Nothing is written to the issue for either: a retired one is closed, and an unreadable one cannot take a hold.
+  # `played` is true when Play had already taken the promotion and only its record was refused (#1622): the run's log
+  # line must not then say the version was not promoted.
+  Refusal = Struct.new(:status, :reason, :played)
 
   # Commands whose stdout a workflow captures into a variable (`$(ruby ...)`) and writes to GITHUB_OUTPUT or a gate. Their
   # stdout is the answer alone: every diagnostic goes to stderr. A diagnostic on stdout (a warning about a malformed
@@ -161,17 +166,42 @@ class ReleasePromotion
 
   # Every live version (internal or beta) whose step is due, in the order a
   # Sunday must run them: production before beta, so the beta track is free.
+  #
+  # One run goes on after a version fails (#1622), so the beta track is reserved for the whole run, not only read from
+  # the markers: every version this run selected on beta, and every version this run's Play call put on beta, holds it.
+  # `others_in_beta` re-reads the markers, and a marker that turned unreadable, or a beta record that could not be
+  # confirmed, would otherwise free the track for a later beta step while that version still needs it. A reservation
+  # is released only when Play took the version to production (recorded or not) or a retirement refused it.
   def run(only: nil)
     records = live_records
+    beta_reserved = records.map { |_, state| state["version"] if state["stage"] == ReleaseStages::BETA }.compact
     ordered = records.sort_by { |_, state| [state["stage"] == ReleaseStages::BETA ? 0 : 1, Gem::Version.new(state["version"])] }
     ordered.map do |issue, state|
       next nil if only && state["version"] != only
 
-      unreadable = ReleaseStages.unreadable_dates_reason(state, ReleaseStages::PLAY_DATE_KEYS)
-      if unreadable
-        hold!(issue, state, [unreadable])
-        next Outcome.new(state["version"], nil, :held, [unreadable])
+      version = state["version"]
+      # Identity before anything is classified or written (review on #1622): a marker under one version's title that
+      # names another is a hand edit. Nothing is written to it, and its beta reservation (under the version it names)
+      # stays, so a later beta step is held rather than let through.
+      titled = issue["title"].to_s.delete_prefix(ReleaseStages.title(""))
+      if titled != version
+        reason = "#{conflict_reason(:another_version, titled, state)}; nothing was promoted or recorded"
+        @out.puts "#{titled} not promoted: #{reason}"
+        next Outcome.new(titled, nil, :held, [reason])
       end
+
+      # A hold whose save reads a retirement of this version reports it (review on #1622): the outcome is :retired and
+      # the beta reservation is released. Any other refusal keeps both the hold and the reservation.
+      held = lambda do |held_step, reasons|
+        refusal = hold!(issue, state, reasons)
+        next Outcome.new(version, held_step, :held, reasons) unless refusal&.status == :retired
+
+        beta_reserved.delete(version)
+        Outcome.new(version, held_step, :retired, [refusal.reason])
+      end
+
+      unreadable = ReleaseStages.unreadable_dates_reason(state, ReleaseStages::PLAY_DATE_KEYS)
+      next held.call(nil, [unreadable]) if unreadable
       step = ReleaseGates.due_step(state, @today)
       next Outcome.new(state["version"], nil, :not_due, []) unless step
 
@@ -181,9 +211,37 @@ class ReleasePromotion
       if step == :production
         merged = safe("merged release PR") { @github.merged_release_pr(state["version"]) }
         if merged
+          # Asked before the reconciliation writes anything (#1622): a version retired since the run chose it gets no
+          # merge record and no comment on its closed issue. The check before Play stays, for a retirement landing now.
+          refusal = @apply && retirement_refusal(issue, state["version"], before: :play)
+          if refusal
+            beta_reserved.delete(version) if refusal.status == :retired
+            @out.puts "#{state['version']} not promoted: #{refusal.reason}"
+            next Outcome.new(state["version"], :play_retry, refusal.status, [refusal.reason])
+          end
           state = state.merge("merged_on" => @today.iso8601, "release_pr" => merged, "rc_tag" => state["rc_tag"] || safe("latest RC") { @git.latest_rc(state["version"]) })
           if @apply
-            persist(issue, state, "release/#{state['version']} was already merged into main (PR ##{merged}); retrying only the promotion to production.")
+            begin
+              # The save refuses on its own fresh read too: a retirement landing after the check above still gets no
+              # merge record, and the comment is never posted (#1622). The read-to-PATCH window stays (#647).
+              persist(issue, state, "release/#{state['version']} was already merged into main (PR ##{merged}); retrying only the promotion to production.",
+                      refuse: conflict_refusal(state["version"]))
+            rescue ReleaseStages::SaveRefused => e
+              # The refuse predicate is `marker_conflict`, so the fresh marker has a conflict; it says which (#1622).
+              conflict = marker_conflict(e.fresh, state["version"])
+              reason = "#{conflict_reason(conflict, state['version'], e.fresh)}; #{REFUSAL_EFFECTS.fetch(:play)}"
+              beta_reserved.delete(version) if conflict == :retired
+              @out.puts "#{state['version']} not promoted: #{reason}"
+              next Outcome.new(state["version"], :play_retry, conflict == :retired ? :retired : :held, [reason])
+            rescue ReleaseStages::MarkerConflict => e
+              # The marker became unreadable, or kept changing, between the check above and the save: held, and the next
+              # run retries the reconciliation. Without this the raise left `run` and skipped every later version. The
+              # reason does not claim nothing was written: a write that kept changing may have landed before the raise.
+              reason = "the merge of #{state['version']} could not be confirmed on its release marker (#{e.class.name.split('::').last}); " \
+                       "#{REFUSAL_EFFECTS.fetch(:play)}"
+              @out.puts "#{state['version']} not promoted: #{reason}"
+              next Outcome.new(state["version"], :play_retry, :held, [reason])
+            end
           end
           step = :play_retry
         end
@@ -191,11 +249,9 @@ class ReleasePromotion
 
       # The merge already passed every gate; what is left is Play alone.
       facts = step == :play_retry ? retry_facts(state) : gather(state, step)
+      facts[:others_in_beta] = Array(facts[:others_in_beta]) | (beta_reserved - [version]) if step == :beta
       reasons = step == :play_retry ? retry_holds(facts) : ReleaseGates.holds(facts: facts) + merge_holds(facts)
-      unless reasons.empty?
-        hold!(issue, state, reasons)
-        next Outcome.new(state["version"], step, :held, reasons)
-      end
+      next held.call(step, reasons) unless reasons.empty?
       unless @apply
         if step == :production && facts[:conflicts]&.any?
           @out.puts "would self-resolve #{state['version']}: #{facts[:conflicts].join(', ')} as a union of both sides"
@@ -205,11 +261,30 @@ class ReleasePromotion
         next Outcome.new(state["version"], step, :would_do, [])
       end
       problem, state = perform!(step, issue, state, facts)
-      if problem
-        hold!(issue, state, [problem])
-        next Outcome.new(state["version"], step, :held, [problem])
+      if problem.is_a?(Refusal)
+        # Play took it to production (only the record is unconfirmed), or a retirement refused it: the track is free.
+        beta_reserved.delete(version) if problem.status == :retired || problem.played
+        @out.puts "#{state['version']} #{problem.played ? 'promoted, record not confirmed' : 'not promoted'}: #{problem.reason}"
+        next Outcome.new(state["version"], step, problem.status, [problem.reason])
+      end
+      next held.call(step, [problem]) if problem
+      if step == :beta
+        beta_reserved |= [version]
+      else
+        beta_reserved.delete(version)
       end
       Outcome.new(state["version"], step, :done, [])
+    rescue ReleaseStages::SaveRefused, ReleaseStages::MarkerConflict => e
+      # Only the beta record reaches this backstop, after Play accepted the beta promotion: the version holds the beta
+      # track for the rest of the run, whatever its marker now reads (review on #1622).
+      beta_reserved |= [version] if step == :beta
+      # A backstop (#1622): every marker write in this block that can refuse or conflict has its own rescue with its
+      # boundary's wording. One that does not must still not leave `run` and skip every later version.
+      reason = "the release marker of #{state['version']} refused or lost a write (#{e.class.name.split('::').last}); " \
+               "the step stopped there and is retried next run"
+      # Neutral wording: this can fire after a Play call (the beta record, #1644), so it must not say "not promoted".
+      @out.puts "#{state['version']} stopped: #{reason}"
+      Outcome.new(state["version"], step, :held, [reason])
     end.compact
   end
 
@@ -406,11 +481,43 @@ class ReleasePromotion
     return false unless issue
     raise "#{version}'s release marker cannot be read; nothing is promoted" unless state
 
+    conflict = marker_conflict(state, version)
+    raise "#{conflict_reason(conflict, version, state)}; nothing is promoted" if %i[another_version unknown_stage].include?(conflict)
+
     retired_marker?(state)
   end
 
   def retired_marker?(state)
     state["stage"] == ReleaseStages::DONE && !state["retired_in"].nil?
+  end
+
+  # The one marker-shape check every gate uses, the write gates and `retired?` alike (#1622). `version` is the version
+  # the caller acts on. Returns nil when the marker may be written or promoted, else the conflict:
+  #   :another_version         it sits under this version's title but names another version (a hand edit)
+  #   :unknown_stage           its stage is none of ReleaseStages::STAGES (a hand edit such as "Done"), so it cannot be
+  #                            read as retired or live: it fails closed like an unreadable marker
+  #   :retired                 a retirement is recorded on it
+  #   :done_without_retirement a done marker no retirement ended; completion and supersede write this shape too
+  # Identity and shape come first (review on #1622): a retirement on a marker naming another version, or with an unknown
+  # stage, is not this version's retirement, so it must not release what a retirement releases.
+  # A stage behind what a writer saw is not a conflict here: merge_marker keeps the further stage of two writes.
+  def marker_conflict(state, version)
+    return :another_version if state["version"] != version
+    return :unknown_stage unless ReleaseStages::STAGES.include?(state["stage"])
+    return :retired if retired_marker?(state)
+    return :done_without_retirement if state["stage"] == ReleaseStages::DONE && state["retired_in"].nil?
+
+    nil
+  end
+
+  # What a conflict says about the marker, without the boundary's effect (`REFUSAL_EFFECTS`).
+  def conflict_reason(conflict, version, state)
+    case conflict
+    when :retired then "#{version} was retired in #{state['retired_in']}"
+    when :another_version then "the release marker of #{version} names #{state['version']}"
+    when :unknown_stage then "the release marker of #{version} has no known stage (#{state['stage'].inspect})"
+    else "the release marker of #{version} is done without a retirement"
+    end
   end
 
   # An RC that reached TestFlight without its record is an upload, not an empty track: record-testflight runs with
@@ -604,7 +711,13 @@ class ReleasePromotion
     return if %w[production done].include?(state["stage"])
 
     state = state.merge("stage" => ReleaseStages::PRODUCTION, "production_started_on" => @today.iso8601, "holds" => [])
-    ReleaseStages.save(@github, issue, state)
+    begin
+      # The same refuse as the Sunday writes (#1622): a conflict landing after `find` gets no record and no comment.
+      ReleaseStages.save(@github, issue, state, refuse: conflict_refusal(version))
+    rescue ReleaseStages::SaveRefused => e
+      conflict = marker_conflict(e.fresh, version)
+      return @out.puts("::warning::#{conflict_reason(conflict, version, e.fresh)}; #{RECORD_AFTER_PLAY}")
+    end
     @github.comment(issue["number"], "Promoted to production at 20% by release.yml (a manual merge, outside the Sunday step).")
   end
 
@@ -787,6 +900,9 @@ class ReleasePromotion
       persist(issue, state, already ? "#{rc} (versionCode #{facts[:rc_code]}) was already on open beta; the beta week starts now." : "Promoted #{rc} (versionCode #{facts[:rc_code]}) from internal to open beta.")
       [nil, state]
     else
+      refusal = retirement_refusal(issue, version, before: :merge)
+      return [refusal, state] if refusal
+
       pr = nil
       problem = act("open the PR into main") { pr = @github.release_pr(version) || @github.open_release_pr(version) }
       return [problem, state] if problem
@@ -799,7 +915,12 @@ class ReleasePromotion
       state = state.merge("merged_on" => @today.iso8601, "release_pr" => pr, "rc_tag" => rc, "holds" => [])
       merged = "Merged release/#{version} into main (PR ##{pr})"
       merged += ", with CHANGELOG.md resolved as a union of both sides (#712)" if how == :union
-      persist(issue, state, "#{merged}; release.yml tags v#{version}.")
+      # The save refuses on its own fresh read (#1622): a retirement, or any marker conflict, that lands after the check
+      # before the merge gets no merge record and no comment, and Play is not asked. The merge into main stands.
+      refusal = record!(issue, state, "#{merged}; release.yml tags v#{version}.",
+                        what: "the merge of #{version}", effect: REFUSAL_EFFECTS.fetch(:play))
+      return [refusal, state] if refusal
+
       promote_to_production!(issue, state, facts)
     end
   end
@@ -860,12 +981,72 @@ class ReleasePromotion
   # took it, which is what keeps a failed promotion pending.
   def promote_to_production!(issue, state, facts)
     rc = facts[:rc_tag]
+    refusal = retirement_refusal(issue, state["version"], before: :play)
+    return [refusal, state] if refusal
+
     problem = act("promote #{rc} from beta to production") { @play.promote_to_production(facts[:rc_code]) }
     return [problem, state] if problem
 
     state = state.merge("stage" => ReleaseStages::PRODUCTION, "production_started_on" => @today.iso8601, "holds" => [])
-    persist(issue, state, "Promoted #{rc} (versionCode #{facts[:rc_code]}) from beta to production at 20%. The daily ramp takes it to 100%.")
+    # Play has the promotion by now. A conflict landing after the check above still gets no record and no comment
+    # (#1622), and the reason says Play took it, so the owner can act on a retired version in production.
+    refusal = record!(issue, state, "Promoted #{rc} (versionCode #{facts[:rc_code]}) from beta to production at 20%. The daily ramp takes it to 100%.",
+                      what: "the production promotion of #{state['version']}", effect: RECORD_AFTER_PLAY, played: true)
+    return [refusal, state] if refusal
+
     [nil, state]
+  end
+
+  # The retirement check at the point of each production write (#1606): before the merge into main and again just before
+  # Play is asked. The run chose this version from a marker read at its start, and a retirement may have landed since, so
+  # the marker is read again from the issue. Fails CLOSED, like `retired?` in release.yml: a marker that cannot be read
+  # refuses the write as surely as a retired one does.
+  #
+  # `before` names the boundary, and the reason says only what that boundary left undone (#1622): before the merge
+  # (:merge) nothing was merged or promoted; before Play (:play) a merge into main has already happened, this run's or
+  # an earlier one's, and stands, so the reason says only that production promotion was refused.
+  REFUSAL_EFFECTS = {
+    merge: "nothing was merged or promoted",
+    play: "promotion to production was refused before Play was asked; the merge into main stands"
+  }.freeze
+
+  # What a refused or unconfirmed record after Play says: Play accepted the promotion. It does not say the record is
+  # absent: write_marker can PATCH on one attempt and then refuse or raise on a later one (review on #1622).
+  RECORD_AFTER_PLAY = "Play accepted the promotion to production; its record on the marker could not be confirmed"
+
+  # The refuse predicate of every Sunday-path marker write (#1622): the save's own fresh read is checked with the same
+  # `marker_conflict` the gates use, which closes the gap between a gate and the save (not the read-to-PATCH one, #647).
+  def conflict_refusal(version)
+    ->(fresh) { marker_conflict(fresh, version) }
+  end
+
+  # Saves a step's record with that predicate. nil when it was written; else the Refusal, whose reason names the conflict
+  # (or the MarkerConflict) and then `effect`. A MarkerConflict reason does not claim nothing was written: a write that
+  # kept changing may have landed before the raise.
+  def record!(issue, state, comment, what:, effect:, played: false)
+    version = state["version"]
+    persist(issue, state, comment, refuse: conflict_refusal(version))
+    nil
+  rescue ReleaseStages::SaveRefused => e
+    conflict = marker_conflict(e.fresh, version)
+    Refusal.new(conflict == :retired ? :retired : :held, "#{conflict_reason(conflict, version, e.fresh)}; #{effect}", played)
+  rescue ReleaseStages::MarkerConflict => e
+    Refusal.new(:held, "#{what} could not be confirmed on its release marker (#{e.class.name.split('::').last}); #{effect}", played)
+  end
+
+  def retirement_refusal(issue, version, before:)
+    effect = REFUSAL_EFFECTS.fetch(before)
+    begin
+      state = ReleaseStages.parse(@github.issue_body(issue["number"]))
+    rescue StandardError => e
+      return Refusal.new(:held, "#{failure("re-read the release marker of #{version}", e)}; #{effect}")
+    end
+    return Refusal.new(:held, "the release marker of #{version} cannot be read again; #{effect}") unless state
+
+    conflict = marker_conflict(state, version)
+    return nil unless conflict
+
+    Refusal.new(conflict == :retired ? :retired : :held, "#{conflict_reason(conflict, version, state)}; #{effect}")
   end
 
   # Runs one side effect. A failure becomes the hold's reason, without the
@@ -890,21 +1071,37 @@ class ReleasePromotion
     record["track"]
   end
 
+  # Returns nil, or the Refusal its save met (a retirement of this version is :retired, anything else :held), so `run`
+  # can release a beta reservation a retirement ended (review on #1622).
   def hold!(issue, state, reasons)
     line = reasons.map { |r| "- #{r}" }.join("\n")
     if reasons == Array(state["holds"])
       @out.puts "#{state['version']} held (unchanged): #{reasons.join('; ')}"
-      return
+      return nil
     end
     @out.puts "#{state['version']} held: #{reasons.join('; ')}"
-    return unless @apply
+    return nil unless @apply
 
     state = state.merge("holds" => reasons)
-    persist(issue, state, "Held, and will be retried next Sunday:\n\n#{line}")
+    begin
+      persist(issue, state, "Held, and will be retried next Sunday:\n\n#{line}", refuse: conflict_refusal(state["version"]))
+      nil
+    rescue ReleaseStages::SaveRefused => e
+      # A conflict that landed since the run chose this version (#1622): this attempt writes no hold and no comment
+      # goes to its issue. An earlier attempt may have written, so the log says "not confirmed", not "not written".
+      conflict = marker_conflict(e.fresh, state["version"])
+      reason = conflict_reason(conflict, state["version"], e.fresh)
+      @out.puts "#{state['version']} hold not confirmed: #{reason}"
+      Refusal.new(conflict == :retired ? :retired : :held, reason)
+    rescue ReleaseStages::MarkerConflict => e
+      reason = "the release marker kept changing or became unreadable (#{e.class.name.split('::').last})"
+      @out.puts "#{state['version']} hold not confirmed: #{reason}"
+      Refusal.new(:held, reason)
+    end
   end
 
-  def persist(issue, state, comment)
-    ReleaseStages.save(@github, issue, state)
+  def persist(issue, state, comment, refuse: nil)
+    ReleaseStages.save(@github, issue, state, refuse: refuse)
     @github.comment(issue["number"], comment)
   end
 end
