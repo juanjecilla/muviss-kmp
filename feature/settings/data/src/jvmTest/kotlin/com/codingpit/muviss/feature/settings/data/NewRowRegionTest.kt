@@ -18,6 +18,7 @@ import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
 import io.ktor.http.HttpStatusCode
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
@@ -27,6 +28,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNull
 
 /** #1304: a brand-new `appSettings` row starts on the device's region, and nothing that already exists is rewritten. */
+@OptIn(ExperimentalCoroutinesApi::class)
 class NewRowRegionTest {
 
     private val dispatchers = object : AppDispatchers {
