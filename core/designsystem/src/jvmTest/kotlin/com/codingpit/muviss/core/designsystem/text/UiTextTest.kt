@@ -4,7 +4,7 @@ package com.codingpit.muviss.core.designsystem.text
 
 import androidx.compose.material3.Text
 import androidx.compose.ui.test.onNodeWithText
-import androidx.compose.ui.test.runComposeUiTest
+import androidx.compose.ui.test.v2.runComposeUiTest
 import com.codingpit.muviss.core.designsystem.component.ErrorState
 import com.codingpit.muviss.core.designsystem.generated.resources.Res
 import com.codingpit.muviss.core.designsystem.generated.resources.action_retry

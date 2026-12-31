@@ -19,7 +19,8 @@
 #
 # `decide` only merges a back-merge nobody touched: the PR head is still the
 # commit the release tag is on. A conflict resolved on the branch is code no one
-# reviewed, so it waits for a person.
+# reviewed, so this workflow leaves it: the approval rule (release_approval.rb)
+# judges it, and a resolution that rule refuses waits for a person.
 set -euo pipefail
 
 decide() {
@@ -33,10 +34,15 @@ decide() {
     || { echo "ignore: not opened by the release App"; return; }
 
   local tag="${HEAD_REF#back-merge/}" tagged
-  tagged="$(git rev-parse --verify -q "refs/tags/$tag^{commit}")" \
-    || { echo "hold: the tag $tag does not exist"; return; }
+  # TAGGED_SHA: the tag's commit when the caller already read it (the approval judge's checkout has no tags, #1558).
+  if [ -n "${TAGGED_SHA:-}" ]; then
+    tagged="$TAGGED_SHA"
+  else
+    tagged="$(git rev-parse --verify -q "refs/tags/$tag^{commit}")" \
+      || { echo "hold: the tag $tag does not exist"; return; }
+  fi
   [ "${HEAD_SHA:-}" = "$tagged" ] \
-    || { echo "hold: the branch moved past $tag (a hand resolution needs a person's review)"; return; }
+    || { echo "hold: the branch moved past $tag (a hand resolution goes to the approval rule, and to a person if that rule refuses it)"; return; }
   [ "${TESTED_SHA:-}" = "$tagged" ] \
     || { echo "hold: CI ran on another commit than $tag"; return; }
   echo merge

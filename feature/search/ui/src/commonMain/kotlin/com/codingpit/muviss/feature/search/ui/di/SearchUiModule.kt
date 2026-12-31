@@ -12,6 +12,7 @@ import com.codingpit.muviss.feature.search.ui.ImageViewerViewModel
 import com.codingpit.muviss.feature.search.ui.NotificationNudgeViewModel
 import com.codingpit.muviss.feature.search.ui.PersonViewModel
 import com.codingpit.muviss.feature.search.ui.SearchViewModel
+import com.codingpit.muviss.feature.settings.api.TasteProfileApi
 import com.codingpit.muviss.models.EpisodeId
 import com.codingpit.muviss.models.MediaId
 import com.codingpit.muviss.models.PersonId
@@ -22,7 +23,7 @@ import org.koin.dsl.module
 
 val searchUiModule: Module = module {
     // The motion switch is a flow, which the constructor-reflecting DSL cannot supply on its own.
-    viewModel { SearchViewModel(get(), get(), get(), get(), get(), get(), get(), get(), get<FeatureFlags>().animationsEnabled) }
+    viewModel { SearchViewModel(get(), get(), get(), get(), get(), get(), get(), get(), get<FeatureFlags>().animationsEnabled, get<TasteProfileApi>().observe()) }
     viewModelOf(::DiscoverIntroViewModel)
     viewModel { (id: MediaId) -> DetailViewModel(id, get(), DetailPeers(get(), get(), get(), get()), get(), get(), get(), get(), get<FeatureFlags>().tickAnimationsActive, get<FeatureFlags>().countSpecialsTowardProgress) }
     viewModel { (id: MediaId) -> AddToListViewModel(id, get()) }

@@ -186,9 +186,15 @@ class IosPromotion
 
   private
 
+  # A recorded retirement (release_promote.rb retire) is never selected again: its iOS track was ended with it, and a
+  # retired version must not hold or post on its closed issue.
   def live_records
     @github.release_issues.map { |issue| [issue, state_of(issue)] }
-      .select { |_, state| state && (track = ReleaseStages.ios_of(state)) && %w[internal beta].include?(track["stage"]) }
+      .select { |_, state| state && !retired?(state) && (track = ReleaseStages.ios_of(state)) && %w[internal beta].include?(track["stage"]) }
+  end
+
+  def retired?(state)
+    state["stage"] == ReleaseStages::DONE && !state["retired_in"].nil?
   end
 
   def production_records

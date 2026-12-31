@@ -187,6 +187,17 @@ class IosPromoteTest < Minitest::Test
     assert_empty gh.updates
   end
 
+  # Retirement ends a dormant iOS track, but a retirement recorded before that (the iOS track still internal) must
+  # not be picked up again: no hold, no comment on the closed issue, no upload.
+  def test_a_retired_version_with_a_dormant_internal_ios_track_is_neither_selected_nor_posted_on
+    retired = internal_state.merge("stage" => "done", "retired_in" => "1.1.2")
+    promotion, gh, _asc, lanes, _sentry, _out = build(issues: [issue_for(retired)])
+    assert_empty promotion.run
+    assert_empty gh.comments
+    assert_empty gh.updates
+    assert_empty lanes.calls
+  end
+
   def test_a_version_without_an_ios_track_is_left_alone
     state = internal_state
     state.delete("ios")

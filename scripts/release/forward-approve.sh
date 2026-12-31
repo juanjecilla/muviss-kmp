@@ -29,7 +29,9 @@
 #     merge (the cherry-pick) and forward-fix.sh's release-notes rules, gives
 #     exactly the commit's tree. Those rules (#1209): a release note of another
 #     version than the target line's is the parent's, and so is a conflict on it;
-#     a note the target deleted takes the picked side. Anything else that
+#     a note the target deleted takes the picked side. A note that cannot be put
+#     back without dropping a path the original changes (a file at a path the
+#     original made a directory, or the reverse) waits. Anything else that
 #     conflicts, a person's edit, an extra commit, and a note kept or dropped
 #     against those rules all fail that: the PR is then new code and waits for a
 #     person.
@@ -59,10 +61,14 @@ need_commit() {
 # (grep) and its conflict resolution (the case globs in resolve_release_notes).
 notes_re='^(fastlane/release-notes/v[^/]+/|docs/changelog/[^/]+\.md$)'
 
+# forward-fix.sh's notes_version: sets NOTES_VERSION without a command
+# substitution, which would strip a trailing LF from the stem (review on #1558, round 20).
+NOTES_VERSION=""
 notes_version() {
+  NOTES_VERSION=""
   case "$1" in
-    fastlane/release-notes/v*/*) local v="${1#fastlane/release-notes/v}"; echo "${v%%/*}" ;;
-    docs/changelog/*.md) local f="${1#docs/changelog/}"; echo "${f%.md}" ;;
+    fastlane/release-notes/v*/*) NOTES_VERSION="${1#fastlane/release-notes/v}"; NOTES_VERSION="${NOTES_VERSION%%/*}" ;;
+    docs/changelog/*.md) NOTES_VERSION="${1#docs/changelog/}"; NOTES_VERSION="${NOTES_VERSION%.md}" ;;
   esac
 }
 
@@ -71,7 +77,8 @@ notes_version() {
 is_other_version_note() { # PATH WANT
   [ -n "$2" ] || return 1
   [[ "$1" =~ $notes_re ]] || return 1
-  [ "$(notes_version "$1")" != "$2" ]
+  notes_version "$1"
+  [ "$NOTES_VERSION" != "$2" ]
 }
 
 is_release_notes_glob() {
@@ -81,51 +88,154 @@ is_release_notes_glob() {
 # The index forward-fix.sh's merge is written into, when a path is not the tree's.
 index_git() { GIT_INDEX_FILE="$FA_INDEX" git "$@"; }
 
-# Puts PATH in the index as REV has it, or removes it where REV does not.
+# Puts PATH in the index as REV has it, or removes it where REV does not. Only a
+# file is put back: where REV has a directory at PATH (a pick that replaced a
+# notes directory with a file), the file is removed and the directory's files
+# come back on their own, as each is listed too. A tree entry in the index is
+# not a directory (review on #1558, round 19). --replace lets a file take the
+# place of a directory the pick added, and the reverse.
 take_from() { # REV PATH
-  local mode blob entry
+  local mode type blob entry
   entry="$(git ls-tree "$1" -- "$2")" || return 1
-  if [ -z "$entry" ]; then
+  read -r mode type blob _ <<<"$entry"
+  if [ -z "$entry" ] || [ "$type" = tree ]; then
     index_git update-index --force-remove -- "$2"
   else
-    read -r mode _ blob _ <<<"$entry"
-    index_git update-index --add --cacheinfo "$mode" "$blob" "$2"
+    index_git update-index --add --replace --cacheinfo "$mode" "$blob" "$2"
   fi
+}
+
+# Lists the temporary index's entries under PATHSPEC, NUL-separated, into the
+# file LIST. Fails when the index cannot be read: a failed read must not look
+# like no entry (review on #1558, round 24). A command substitution would drop
+# the NULs, so the list goes to a file.
+index_list() { # LIST PATHSPEC
+  index_git --literal-pathspecs ls-files -z -- "$2" >"$1"
+}
+
+# 0 when the temporary index has an entry named exactly PATH, not only files
+# under a directory PATH; 1 when it has none; 2 when the index cannot be read.
+index_has() { # PATH
+  local rec list rc=1
+  list="$(mktemp)" || return 2
+  if ! index_list "$list" "$1"; then rm -f "$list"; return 2; fi
+  while IFS= read -r -d '' rec; do
+    [ "$rec" = "$1" ] && { rc=0; break; }
+  done <"$list"
+  rm -f "$list"
+  return "$rc"
+}
+
+# forward-fix.sh's notes_collision, on the temporary index: true (WHY set) when
+# putting PATH back as REV has it would drop an entry that is not another
+# version's note. A file (or gitlink) REV has at PATH replaces what the merge put under PATH/,
+# and a file or directory there replaces a file the merge put at a parent
+# directory. forward-fix.sh leaves such a forward to a person, so it is held
+# (review on #1558, round 22). An index that cannot be read holds the forward
+# too (WHY says so): nothing is known about what putting PATH back would drop
+# (review on #1558, round 24).
+notes_collision() { # REV PATH WANT
+  local entry kind rec dir="$2" list has dropped=""
+  # The entry's type is read from the tree, not from the object it names: a
+  # gitlink (mode 160000) names a commit this repository does not have, so
+  # `cat-file -t` fails on it and the check used to be skipped. Every entry that
+  # is not a directory replaces what the merge put under PATH/, a gitlink as a
+  # file does (review on #1558, round 25). A failed read holds the forward.
+  entry="$(git ls-tree "$1" -- "$2")" || { WHY="could not read $2 in $1"; return 0; }
+  [ -n "$entry" ] || return 1
+  read -r _ kind _ <<<"$entry"
+  if [ "$kind" != tree ]; then
+    list="$(mktemp)" || { WHY="could not read the index under $2"; return 0; }
+    if ! index_list "$list" "$2/"; then
+      rm -f "$list"
+      WHY="could not read the index under $2"
+      return 0
+    fi
+    while IFS= read -r -d '' rec; do
+      is_other_version_note "$rec" "$3" && continue
+      dropped="$rec"; break
+    done <"$list"
+    rm -f "$list"
+    if [ -n "$dropped" ]; then
+      WHY="putting back another version's note $2 would drop $dropped, which the original changes"
+      return 0
+    fi
+  fi
+  while [[ "$dir" == */* ]]; do
+    dir="${dir%/*}"
+    has=0
+    index_has "$dir" || has=$?
+    if [ "$has" = 2 ]; then
+      WHY="could not read the index at $dir"
+      return 0
+    fi
+    if [ "$has" = 0 ] && ! is_other_version_note "$dir" "$3"; then
+      WHY="putting back another version's note $2 would drop $dir, which the original changes"
+      return 0
+    fi
+  done
+  return 1
 }
 
 # Builds, in a temporary index, the tree forward-fix.sh commits for PICK onto
 # PARENT (the forward commit's parent, the target as it was when forwarded).
 build_expected() { # PARENT BASE PICK WANT
-  local parent="$1" base="$2" pick="$3" want="$4" out rc=0 tree conflicted="" path p
-  out="$(git merge-tree --write-tree --name-only --no-messages --merge-base="$base" "$parent" "$pick")" || rc=$?
+  local parent="$1" base="$2" pick="$3" want="$4" out rc=0 tree="" path p
+  # NUL-separated, as the producer reads paths: a line list C-quotes a name with a
+  # quote or a non-ASCII byte, which no note rule below would recognise (review on
+  # #1558, round 29; #1628). With -z the tree comes first, then each conflicted
+  # path, each ending in NUL. A file, since a command substitution drops NULs.
+  local conflicted=() rec first=yes
+  out="$(mktemp)" || { WHY="could not list the merge of the original"; return 1; }
+  git merge-tree -z --write-tree --name-only --no-messages --merge-base="$base" "$parent" "$pick" >"$out" || rc=$?
+  if [ "$rc" -le 1 ]; then
+    while IFS= read -r -d '' rec; do
+      if [ "$first" = yes ]; then tree="$rec"; first=""; else conflicted+=("$rec"); fi
+    done <"$out"
+  fi
+  rm -f "$out"
   [ "$rc" -le 1 ] || { WHY="the original does not merge onto $parent"; return 1; }
-  tree="${out%%$'\n'*}"
   [[ "$tree" =~ ^[0-9a-f]{40}$ ]] || { WHY="the merge of the original gave no tree"; return 1; }
-  [ "$rc" = 0 ] || conflicted="$(tail -n +2 <<<"$out")"
+  # A clean merge lists no paths after the tree.
+  [ "$rc" = 1 ] || conflicted=()
 
   index_git read-tree "$tree" || { WHY="could not read the merged tree"; return 1; }
+  # An ADR that both sides changed is a union in forward-fix.sh, which this check does not take: the approval
+  # would then be a judgement the release check (release_approval.rb) does not make the same way, so it is held
+  # for a person (decision 2026-12-21; the follow-up issue covers approving unions later). Only the note rules
+  # above and below settle a conflict here.
+  for path in ${conflicted[@]+"${conflicted[@]}"}; do
+    [ -n "$path" ] || continue
+    if [[ "$path" =~ ^docs/adr/[^/]+\.md$ ]] && ! is_other_version_note "$path" "$want"; then
+      WHY="the original changes $path, which both sides amended as a union: a person judges it"
+      return 1
+    fi
+  done
   # A conflict is settled as forward-fix.sh settles it: another version's note
   # is the parent's (skip_other_version_notes), a note the target deleted and the
   # pick changed takes the picked side (resolve_release_notes, a DU conflict).
-  while IFS= read -r path; do
+  for path in ${conflicted[@]+"${conflicted[@]}"}; do
     [ -n "$path" ] || continue
     if is_other_version_note "$path" "$want"; then
+      ! notes_collision "$parent" "$path" "$want" || return 1
       take_from "$parent" "$path" || { WHY="could not restore $path"; return 1; }
     elif is_release_notes_glob "$path" && ! git cat-file -e "$parent:$path" 2>/dev/null \
       && git cat-file -e "$base:$path" 2>/dev/null && git cat-file -e "$pick:$path" 2>/dev/null; then
       take_from "$pick" "$path" || { WHY="could not take $path from the original"; return 1; }
     else
-      WHY="the original conflicts on $path, which forward-fix.sh does not resolve"
+      WHY="the original conflicts on $path, which forward-fix.sh does not resolve (a person resolves it)"
       return 1
     fi
-  done <<<"$conflicted"
+  done
 
   # Every other version's note is the parent's, whether the pick changed it, added
-  # it, or removed it: skip_other_version_notes restores it wherever it differs.
-  while IFS= read -r p; do
+  # it, or removed it: skip_other_version_notes restores it wherever it differs. NUL-separated,
+  # as forward-fix.sh reads them: a quoted name is C-quoted in a line list (review on #1558, round 17).
+  while IFS= read -r -d '' p; do
     is_other_version_note "$p" "$want" || continue
+    ! notes_collision "$parent" "$p" "$want" || return 1
     take_from "$parent" "$p" || { WHY="could not restore $p"; return 1; }
-  done < <({ git ls-tree -r --name-only "$tree"; git ls-tree -r --name-only "$parent"; } | sort -u)
+  done < <({ git ls-tree -r -z --name-only "$tree"; git ls-tree -r -z --name-only "$parent"; } | sort -zu)
 
   EXPECTED_TREE="$(index_git write-tree)" || { WHY="could not write the expected tree"; return 1; }
 }
@@ -160,7 +270,7 @@ decide() {
   [ -n "$(jq -r '.merged_at // ""' <<<"$pr_json")" ] || hold "the original #$orig is not merged"
   base="$(jq -r '.base.ref' <<<"$pr_json")"
   [[ "$base" =~ ^(release|hotfix)/ ]] || hold "the original #$orig did not merge into a release or hotfix branch"
-  login="$(jq -r '.user.login' <<<"$pr_json")"
+  login="$(jq -r '.user.login // ""' <<<"$pr_json")"
   [[ "$login" != *"[bot]" ]] || hold "the original #$orig was opened by a bot"
   merge_sha="$(jq -r '.merge_commit_sha // ""' <<<"$pr_json")"
   # An approval by the original's own author is not a review of it.

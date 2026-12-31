@@ -109,7 +109,8 @@ class SqlDelightProgressRepository(
     override suspend fun recordPlay(episodeId: EpisodeId, aired: Set<EpisodeId>?) = mutate {
         val now = clock.nowEpochMs()
         queries.transaction {
-            insertPlay(episodeId, watchedAtEpochMs = now, updatedAtEpochMs = now)
+            // With no viewing yet this is a first watch, and another device's tick of it may still be the same one (#1680).
+            insertPlay(episodeId, watchedAtEpochMs = now, updatedAtEpochMs = now, rewatch = playCountOf(episodeId) > 0L)
             upsertSeen(episodeId, seen = true, now = now)
             raiseSnapshots(listOf(episodeId), aired)
         }
@@ -238,20 +239,29 @@ class SqlDelightProgressRepository(
     private suspend fun dropLatestPlay(episodeId: EpisodeId, now: Long) {
         if (playCountOf(episodeId) == 0L) return
         playQueries.deleteLatestForEpisode(updatedAtEpochMs = now, episodeId = episodeId.toString())
+        // This viewing alone (#1709 r5): what the merge folded into it is inferred removed at the next merge, everywhere.
         upsertSeen(episodeId, seen = playCountOf(episodeId) > 0L, now = now)
     }
 
     private suspend fun playCountOf(episodeId: EpisodeId): Long = playQueries.countForEpisode(episodeId.toString()).awaitAsOne()
 
-    private suspend fun insertPlay(episodeId: EpisodeId, watchedAtEpochMs: Long, updatedAtEpochMs: Long) {
+    /**
+     * The `rewatch` mark is only ever set (#1680): a viewing recreated on the id of a removed, marked one keeps the mark,
+     * because the server and every other device keep it too, and a device that disagreed would merge differently.
+     */
+    private suspend fun insertPlay(episodeId: EpisodeId, watchedAtEpochMs: Long, updatedAtEpochMs: Long, rewatch: Boolean = false) {
+        val id = EpisodePlay.idOf(episodeId, watchedAtEpochMs)
+        val marked = rewatch || playQueries.selectById(id).awaitAsOneOrNull()?.rewatch == true
         playQueries.upsert(
-            id = EpisodePlay.idOf(episodeId, watchedAtEpochMs),
+            id = id,
             episodeId = episodeId.toString(),
             mediaId = episodeId.show.toString(),
             watchedAtEpochMs = watchedAtEpochMs,
             updatedAtEpochMs = updatedAtEpochMs,
             isDirty = true,
             deleted = false,
+            rewatch = marked,
+            merged = false,
         )
     }
 
