@@ -330,8 +330,10 @@ class SearchViewModel(
                 online = isOnline
                 _state.update { it.copy(servicesAvailable = servicesOffered()) }
                 reloadServiceShelf()
-                // An open browse was left as it was while offline. It loads again now, on the current muting.
-                if (isOnline && _state.value.mode == SearchMode.SERVICE_BROWSE) reload()
+                // An open browse was left as it was while offline. It loads again now, on the current muting. A typed query
+                // still inside its debounce is not reloaded: reload() would cancel that pending search and nothing would run it.
+                val s = _state.value
+                if (isOnline && s.mode == SearchMode.SERVICE_BROWSE && s.query.isBlank()) reload()
             }
             .launchInReporting(viewModelScope)
         // A failure shown while offline retries itself when the connection

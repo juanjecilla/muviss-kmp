@@ -371,7 +371,14 @@ class SearchServicesTest {
     @Test
     fun a_muting_change_while_offline_takes_its_titles_out_of_an_open_browse_and_reloads_on_reconnection() = runTest {
         val actionMovie = MediaSummary(MediaId.tmdbMovie("5"), "Action on Netflix", genreIds = listOf(action.id))
-        val repo = ServicesRepo(FakeRepo(), { _, _, excluded -> if (action.id in excluded) listOf(movie) else listOf(movie, actionMovie) })
+        // After reconnection the service answers with a title it did not have before. The shelf goes to serviceShelf, so only
+        // a browse reload can put this title in genreResults: a shelf reload alone cannot satisfy the final assertion.
+        val fresh = MediaSummary(MediaId.tmdbMovie("6"), "Fresh on Netflix")
+        var reconnected = false
+        val repo = ServicesRepo(FakeRepo(), { _, _, excluded ->
+            val base = if (action.id in excluded) listOf(movie) else listOf(movie, actionMovie)
+            if (reconnected) base + fresh else base
+        })
         val connectivity = FakeConnectivity(initial = true)
         val muting = FakeMutingApi()
         val vm = SearchViewModel(
@@ -391,6 +398,8 @@ class SearchServicesTest {
         advanceUntilIdle()
         assertEquals(listOf(movie, actionMovie), vm.state.value.genreResults)
 
+        // Taken before the offline muting change, so a request made during that change is not missed.
+        val requestsBeforeOffline = repo.requests.size
         connectivity.online.value = false
         advanceUntilIdle()
         muting.configured.value = MutedGenres(setOf(GenreKey(MediaType.MOVIE, action.id)))
@@ -399,16 +408,50 @@ class SearchServicesTest {
         assertEquals(SearchMode.SERVICE_BROWSE, vm.state.value.mode)
         assertEquals(listOf(movie), vm.state.value.genreResults, "the newly muted title leaves the open browse while offline")
         assertFalse(vm.state.value.loading)
-        val requestsOffline = repo.requests.size
+        assertEquals(requestsBeforeOffline, repo.requests.size, "offline, the muting change requests nothing")
 
+        reconnected = true
         connectivity.online.value = true
         advanceUntilIdle()
 
         assertTrue(
-            repo.requests.drop(requestsOffline).any { it.first == MediaType.MOVIE && it.third == setOf(action.id) },
+            repo.requests.drop(requestsBeforeOffline).any { it.first == MediaType.MOVIE && it.third == setOf(action.id) },
             "reconnection reloads the browse with the current muting",
         )
-        assertEquals(listOf(movie), vm.state.value.genreResults)
+        assertEquals(listOf(movie, fresh), vm.state.value.genreResults, "the browse reload's answer reaches the grid")
+    }
+
+    /** Offline, typing a query keeps the open browse; reconnecting before the debounce ends lets the typed search run. */
+    @Test
+    fun a_pending_search_in_an_open_browse_survives_reconnection() = runTest {
+        val typed = MediaSummary(MediaId.tmdbMovie("9"), "Typed match")
+        val repo = ServicesRepo(FakeRepo(searchResult = { Result.success(PagedResult(listOf(typed), it, it)) }), { _, _, _ -> listOf(movie) })
+        val connectivity = FakeConnectivity(initial = true)
+        val vm = SearchViewModel(
+            SearchMediaUseCase(repo),
+            DiscoverMediaUseCase(repo),
+            RecommendationsUseCase(repo),
+            FakeSearchCollectionApi(emptyList<CollectionSummary>()),
+            FakeTriageApi(),
+            FakeMutingApi(),
+            DiscoverFeed(repo, NoDiscoverCache, FakeClock(epochMs = 0L)),
+            connectivity,
+            flowOf(false),
+            flowOf(listOf(netflix)),
+        )
+        advanceUntilIdle()
+        vm.selectServices(MediaType.MOVIE)
+        advanceUntilIdle()
+        connectivity.online.value = false
+        advanceUntilIdle()
+
+        vm.onQueryChange("typed")
+        connectivity.online.value = true
+        advanceUntilIdle()
+
+        assertEquals("typed", vm.state.value.query)
+        assertEquals(SearchMode.SEARCH_RESULTS, vm.state.value.mode, "the pending search runs instead of being replaced by the browse")
+        assertEquals(listOf(typed), vm.state.value.results)
     }
 
     /** A settings api whose muting arrives only when the test releases it. */
