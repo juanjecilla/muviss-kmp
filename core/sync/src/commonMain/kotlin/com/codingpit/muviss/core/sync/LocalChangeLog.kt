@@ -136,6 +136,11 @@ internal class LocalChangeLog(private val database: MuvissDatabase) {
      * account's copy had moved: nothing was written, and the group stays dirty for the next cycle's read.
      */
     suspend fun pushDisplayPreferences(sent: DisplayPreferencesPush, push: suspend (DisplayPreferencesPush) -> Result<Boolean>): Boolean {
+        // Before the send, added to the stamps already sent: an upload of the seed stays this device's even when its
+        // acknowledgement is lost, and a send that fails never replaces the record of one that landed (#1304).
+        if (!sent.regionFromAccount) {
+            database.appSettingsQueries.recordRegionSeedUpload(pushedAtEpochMs = sent.read.updatedAtEpochMs, region = sent.payload.region).await()
+        }
         if (!push(sent).getOrThrow()) return false
         database.transaction {
             markDisplayPreferencesPushed(sent)
@@ -155,7 +160,11 @@ internal class LocalChangeLog(private val database: MuvissDatabase) {
         // `retireAcknowledgedDisplayPreferencesMembers`).
         database.appSettingsQueries.resetDisplayPreferencesMarkedSinceRead()
         return database.appSettingsQueries.selectDisplayPreferencesIfDirty().awaitAsOneOrNull()?.let { row ->
-            DirtyDisplayPreferences(row.toDisplayPreferencesChange(), changedMembers = row.dirtyMembers)
+            DirtyDisplayPreferences(
+                row.toDisplayPreferencesChange(),
+                changedMembers = row.dirtyMembers,
+                seedUploadsAtEpochMs = database.appSettingsQueries.selectRegionSeedUploads().awaitAsList().toSet(),
+            )
         }
     }
 
@@ -191,7 +200,8 @@ internal class LocalChangeLog(private val database: MuvissDatabase) {
             readTriageSnoozePeriod = read.triageSnoozePeriod,
             readTriageSnoozePlacement = read.triageSnoozePlacement,
             readMutedGenresInSearch = read.mutedGenresInSearch,
-        )
+            regionFromAccount = sent.regionFromAccount,
+        ).await()
     }
 
     private suspend fun <T> send(
@@ -278,7 +288,7 @@ internal class LocalChangeLog(private val database: MuvissDatabase) {
         database.episodePlayQueries.deleteAll()
         database.tasteProfileQueries.deleteAll()
         // The group belongs to the account being left, so the next pull is the only thing that fills it.
-        database.appSettingsQueries.resetDisplayPreferences()
+        database.appSettingsQueries.resetDisplayPreferences().await()
         // Muted Genres are the account's choices too: the marker and every decision go, and the account's copy is pulled.
         database.mutedGenreQueries.deleteAll()
         // The legacy string is dead, but a discarded choice must not be converted again from it (#644).
@@ -298,13 +308,23 @@ internal data class DisplayPreferencesPush(
     val changedMembers: Long,
     val payload: DisplayPreferencesChange,
     val expected: SyncCursor?,
-)
+    /** The payload was merged with an account copy whose region is not this device's own uploaded seed (#1304). */
+    val mergedWithAccountCopy: Boolean = false,
+) {
+    /** The region sent is the account's: an account copy supplied it and this device did not change it (#1304). */
+    val regionFromAccount: Boolean get() = mergedWithAccountCopy && (changedMembers and DisplayPreferenceMembers.REGION) == 0L
+}
 
 /**
  * The dirty group as this device holds it, and which of its members this device changed since the account last
  * saw it ([DisplayPreferenceMembers] bits, `selectDisplayPreferencesDirtyMembers`): read in one statement.
  */
-internal data class DirtyDisplayPreferences(val group: DisplayPreferencesChange, val changedMembers: Long)
+internal data class DirtyDisplayPreferences(
+    val group: DisplayPreferencesChange,
+    val changedMembers: Long,
+    /** The group stamps of this device's pushes that sent its seeded region and may be on the account (`selectRegionSeedUploads`, #1304). */
+    val seedUploadsAtEpochMs: Set<Long> = emptySet(),
+)
 
 internal fun MutedGenreRow.toChange() = MutedGenreChange(
     mediaType = mediaType,

@@ -90,6 +90,7 @@ class DisplayPreferencesRestoreMarksTest {
                 mutedGenresInSearch = false,
                 stampEpochMs = 100L,
                 isDirty = false,
+                regionSupplied = false,
             ).await()
         }
         assertEquals(0L, local.appSettingsQueries.selectDisplayPreferencesDirtyMembers().awaitAsOne())
@@ -136,6 +137,7 @@ class DisplayPreferencesRestoreMarksTest {
                 mutedGenresInSearch = true,
                 stampEpochMs = 4_000L,
                 isDirty = false,
+                regionSupplied = false,
             ).await()
         }
 
