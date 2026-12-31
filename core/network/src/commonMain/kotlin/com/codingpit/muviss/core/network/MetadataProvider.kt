@@ -68,7 +68,7 @@ interface MetadataProvider {
      * That browse takes one genre, so with several it narrows to the first rather than dropping the
      * genre constraint: a smaller page inside the selection, never titles outside it.
      */
-    suspend fun discoverFiltered(type: MediaType, page: Int = 1, filters: DiscoverFilters): PagedResult<MediaSummary> = discover(type, page, filters.genreIds.firstOrNull(), filters.excludedGenreIds)
+    suspend fun discoverFiltered(type: MediaType, page: Int = 1, filters: DiscoverFilters, fresh: Boolean = false): PagedResult<MediaSummary> = discover(type, page, filters.genreIds.firstOrNull(), filters.excludedGenreIds, fresh)
 
     /** Localized genre list for [type], used to populate discover's filter chips. */
     suspend fun genres(type: MediaType, fresh: Boolean = false): List<Genre> = emptyList()

@@ -81,6 +81,17 @@ object TasteChoices {
      */
     fun sameService(id: Int): Set<Int> = sameServiceGroups.firstOrNull { id in it } ?: setOf(id)
 
+    /**
+     * The TMDB provider ids to filter on for the services among [items] (#663), each widened by [sameService]
+     * (#1297, #1462). Services are keyed by provider id, so a non-numeric value is not a service and is skipped
+     * rather than guessed at. The stored value is not rewritten. Callers filter by region, so an id the region
+     * does not list matches nothing.
+     */
+    fun serviceIds(items: List<TasteItem>): Set<Int> = items
+        .filter { it.kind == TasteKind.SERVICE }
+        .mapNotNull { it.value.toIntOrNull() }
+        .flatMapTo(linkedSetOf()) { sameService(it) }
+
     /** The [FALLBACK_REGION] list, kept for callers that have no region (the first-run introduction). */
     val services: List<TasteItem> get() = servicesFor(FALLBACK_REGION)
 

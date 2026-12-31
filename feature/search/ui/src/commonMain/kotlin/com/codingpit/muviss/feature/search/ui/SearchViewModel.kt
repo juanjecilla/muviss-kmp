@@ -26,6 +26,7 @@ import com.codingpit.muviss.feature.search.ui.generated.resources.Res
 import com.codingpit.muviss.feature.search.ui.generated.resources.error_generic
 import com.codingpit.muviss.feature.settings.api.GenreMuting
 import com.codingpit.muviss.feature.settings.api.SettingsApi
+import com.codingpit.muviss.feature.settings.api.TasteChoices
 import com.codingpit.muviss.feature.settings.api.TasteItem
 import com.codingpit.muviss.feature.settings.api.TasteKind
 import com.codingpit.muviss.feature.settings.api.TasteProfileApi
@@ -64,6 +65,9 @@ enum class SearchMode {
 
     /** Non-blank query: a paged grid of search results. */
     SEARCH_RESULTS,
+
+    /** Blank query, "On my services" tapped for one type: a paged grid of that type on the person's services (#1136). */
+    SERVICE_BROWSE,
 }
 
 data class SearchUiState(
@@ -83,6 +87,10 @@ data class SearchUiState(
     val popularTv: List<MediaSummary> = emptyList(),
     /** "For you" section (EPIC 16), seeded from library favorites/top-rated titles; empty hides the section (see [ForYouSeeding]). */
     val forYou: List<MediaSummary> = emptyList(),
+    /** "On my services" shelf (#1136): titles on the person's services, movies then shows. Empty hides it. */
+    val serviceShelf: List<MediaSummary> = emptyList(),
+    /** The person has at least one service in the Taste Profile, so the "On my services" chip and shelf are offered. */
+    val servicesAvailable: Boolean = false,
     // GENRE_BROWSE
     val selectedGenre: Genre? = null,
     val selectedGenreType: MediaType? = null,
@@ -109,9 +117,26 @@ data class SearchUiState(
      * The screen says so, with a retry, instead of passing an old copy off as current.
      */
     val discoverSaved: Boolean = false,
+    /**
+     * A page of the open browse has answered since its results were last cleared. Without it, an empty [genreResults]
+     * could be an answer or a first page that never arrived (cancelled offline, or invalidated), and only an answer may
+     * say that nothing is there.
+     */
+    val browseAnswered: Boolean = false,
+    /** The device has a network, as the connectivity monitor last said. Starts false, like the ViewModel's own mark. */
+    val online: Boolean = false,
 ) {
     val canLoadMoreResults: Boolean get() = resultsPage < resultsTotalPages
     val canLoadMoreGenreResults: Boolean get() = genrePage < genreTotalPages
+
+    private val browseSettledEmpty: Boolean
+        get() = (mode == SearchMode.GENRE_BROWSE || mode == SearchMode.SERVICE_BROWSE) && genreResults.isEmpty() && !loading && error == null
+
+    /** A browse page answered and nothing in it is shown: the "no titles" message. Never for a page that did not answer. */
+    val showsBrowseEmpty: Boolean get() = browseSettledEmpty && browseAnswered
+
+    /** An "On my services" browse whose first page never answered, and the device is offline: say so instead (#1136). */
+    val showsBrowseOffline: Boolean get() = browseSettledEmpty && !browseAnswered && !online && mode == SearchMode.SERVICE_BROWSE
 
     /** The "For you" row is a placeholder: its titles have not arrived and the library has seeds to fetch them from. */
     val forYouSkeleton: Boolean get() = forYou.isEmpty() && hasForYouSeeds && forYouLoading
@@ -163,6 +188,8 @@ class SearchViewModel(
     private val discoverFeed: DiscoverFeed,
     connectivity: ConnectivityMonitor = ConnectivityMonitor.AlwaysOnline,
     animateSkeleton: Flow<Boolean> = flowOf(true),
+    /** The Taste Profile's items; its services narrow "On my services" (#1136). */
+    tasteItems: Flow<List<TasteItem>> = flowOf(emptyList()),
     /** The Taste Profile (#406): its liked genres add taste picks to "For you" when the library has few seeds. */
     taste: TasteProfileApi = NoTasteProfile,
 ) : ViewModel() {
@@ -259,6 +286,38 @@ class SearchViewModel(
     /** What Settings and the session chip say right now. Read by every load below. */
     private var muting = GenreMuting()
 
+    /** The TMDB provider ids of the person's services in the Taste Profile (#1136). Empty: no chip, no shelf. */
+    private var services: Set<Int> = emptySet()
+
+    /** The first muting has arrived. The shelf waits for it, so it is never loaded unmuted (see [reloadServiceShelf]). */
+    private var mutingKnown = false
+
+    /**
+     * The watch-provider region services results are asked in (#1136); null until Settings reports it, and nothing
+     * services-related is requested before then. Every services request passes it explicitly rather than letting the
+     * repository read the shared locale, which Settings updates on its own collector: a reload reacting to a region
+     * change could otherwise run before that update and ask in the old region.
+     */
+    private var region: String? = null
+
+    /** The region the open service browse's pages were asked in. A later page in another region is dropped, never appended. */
+    private var browseRegion: String? = null
+
+    /**
+     * The device has a network (#249). Offline there is no "On my services": no chip, no shelf, no request (#1136). Starts
+     * false, so neither the chip nor the shelf appears before the monitor's first answer.
+     */
+    private var online = false
+
+    /**
+     * "On my services" is offered: the person has services, the device is online, and the first muting and region have
+     * arrived. The chip and a browse wait for both, so a browse is never started unmuted or in a guessed region.
+     */
+    private fun servicesOffered(): Boolean = services.isNotEmpty() && online && mutingKnown && region != null
+
+    /** The shelf's request in flight; a newer one cancels it, so a late answer never replaces a newer shelf. */
+    private var shelfJob: Job? = null
+
     /**
      * A muting change that Discover has not been re-fetched under. It is owed a network refresh, and it is paid off
      * only by a refresh that succeeds, so a cancelled or failed one leaves it pending for the next reload.
@@ -276,13 +335,42 @@ class SearchViewModel(
             .onEach { next ->
                 val changed = muting.effective != next.effective || muting.forSearch != next.forSearch
                 muting = next
-                _state.update { it.copy(showMuted = next.showMuted, hasMuted = next.hasMuted) }
+                mutingKnown = true
+                _state.update { it.copy(showMuted = next.showMuted, hasMuted = next.hasMuted, servicesAvailable = servicesOffered()) }
                 if (firstMuting) {
-                    loadDiscover()
+                    // A query typed before the first muting keeps its debounce; returnToDiscover loads Discover when it is cleared.
+                    if (!searchPending()) loadDiscover()
+                    reloadServiceShelf()
                 } else if (changed) {
                     onMutingChanged()
+                    reloadServiceShelf()
                 }
                 firstMuting = false
+            }
+            .launchInReporting(viewModelScope)
+        // "On my services" (#1136): the chip and the shelf follow the Taste Profile's services, whenever they change.
+        tasteItems
+            .map(TasteChoices::serviceIds)
+            .distinctUntilChanged()
+            .onEach { ids ->
+                services = ids
+                invalidateServiceResults()
+            }
+            .launchInReporting(viewModelScope)
+        // The region the services are asked in. A change makes every services title on screen another region's: the
+        // shelf and an open browse are invalidated exactly as a services change invalidates them. The first region is
+        // not a change; it only lets the waiting shelf load.
+        settings.observeWatchRegion()
+            .distinctUntilChanged()
+            .onEach { next ->
+                val changed = region != null && region != next
+                region = next
+                if (changed) {
+                    invalidateServiceResults()
+                } else {
+                    _state.update { it.copy(servicesAvailable = servicesOffered()) }
+                    reloadServiceShelf()
+                }
             }
             .launchInReporting(viewModelScope)
         // Independent of loadDiscover's one-shot load: the library can change
@@ -329,12 +417,29 @@ class SearchViewModel(
         animateSkeleton
             .onEach { animate -> _state.update { it.copy(animateSkeleton = animate) } }
             .launchInReporting(viewModelScope)
+        // "On my services" is online only (#1136): the chip is offered and the shelf loaded while the device is online.
+        // Every change of connectivity refreshes the shelf, so a connection that comes back fills it even when Discover
+        // shows no failure. The ViewModel's own reconnection below does not need to do it again.
+        connectivity.isOnline
+            .distinctUntilChanged()
+            .onEach { isOnline ->
+                online = isOnline
+                _state.update { it.copy(servicesAvailable = servicesOffered(), online = isOnline) }
+                reloadServiceShelf()
+                // An open browse was left as it was while offline. It loads again now, on the current muting. A typed query
+                // still inside its debounce is not reloaded: reload() would cancel that pending search and nothing would run it.
+                if (isOnline && _state.value.mode == SearchMode.SERVICE_BROWSE) reload()
+            }
+            .launchInReporting(viewModelScope)
         // A failure shown while offline retries itself when the connection
         // comes back, rather than waiting for a tap on Retry (#249).
         connectivity.reconnections()
             .onEach {
                 reconnections++
-                if (showsFailure()) reload() else reconnectedBeforeFailure = true
+                // An open services browse is reloaded by the connectivity collector above on every reconnection; a second
+                // reload here would ask its first page twice. Its failure still gets the one remembered retry.
+                val browseReloaded = _state.value.mode == SearchMode.SERVICE_BROWSE && !searchPending()
+                if (showsFailure() && !browseReloaded) reload() else reconnectedBeforeFailure = true
                 // A seed still owed (its request failed) is asked again now, whatever its copy's age (#924).
                 if (forYouOwes()) forYouAgain.update { it + 1 }
             }
@@ -355,20 +460,62 @@ class SearchViewModel(
      * A failure the person can see and a reconnection can fix: the error screen, or a saved Discover copy whose
      * refresh failed (#724). The copy counts only while Discover itself is showing: a typed query has its own
      * pending search, and a retry would cancel it. Both retry on reconnection, so a copy is not stale until a tap.
+     * A pending search hides the failure too ([searchPending]): the reconnection is then remembered, not spent.
      */
     private fun showsFailure(): Boolean {
         val s = _state.value
+        if (searchPending(s)) return false
         val discoverShowing = s.mode == SearchMode.DISCOVER && s.query.isBlank()
         return s.error != null || (discoverShowing && s.discoverSaved)
     }
+
+    /**
+     * The services results on screen came from inputs that no longer hold: the services or the region changed (#1136).
+     * The shelf is cleared rather than shown while the new one loads, and an open browse restarts from its first page on
+     * the new inputs. A typed query still inside its debounce keeps its pending search: the browse under it is only
+     * invalidated, because restarting it would cancel that search. No services left, or offline, means no browse.
+     */
+    private fun invalidateServiceResults() {
+        _state.update { it.copy(servicesAvailable = servicesOffered(), serviceShelf = emptyList()) }
+        val browsing = _state.value
+        if (browsing.mode == SearchMode.SERVICE_BROWSE) {
+            val type = browsing.selectedGenreType
+            when {
+                // selectServices and clearGenre both cancel the debounce that will run the typed search (and drop the
+                // query). The old browse is still invalidated, so its titles cannot outlive the inputs they came from.
+                searchPending(browsing) -> {
+                    restartPaging()
+                    browseRegion = null
+                    _state.update { it.copy(genreResults = emptyList(), genrePage = 1, genreTotalPages = 1, browseAnswered = false) }
+                }
+
+                type == null || !servicesOffered() -> clearGenre()
+
+                else -> {
+                    _state.update { it.copy(genreResults = emptyList(), genrePage = 1, genreTotalPages = 1, browseAnswered = false) }
+                    selectServices(type)
+                }
+            }
+        }
+        reloadServiceShelf()
+    }
+
+    /**
+     * One definition for every automatic restart (a reconnection, a muting change, a service change, the browse's own
+     * retry): a typed query has been entered and no search has run yet, because the debounce is still waiting. Discover
+     * or a browse is showing underneath it, and each restart cancels the job that would run that search. SEARCH_RESULTS
+     * is not pending: its own reload re-runs the same query at once, so it is never blocked. It is only true while a
+     * debounce really is scheduled: everything that cancels one outside SEARCH_RESULTS either runs the search (a Retry)
+     * or drops the query with it (Back, a genre or services browse), so no query is left that nothing will answer.
+     */
+    private fun searchPending(s: SearchUiState = _state.value): Boolean = s.query.isNotBlank() && s.mode != SearchMode.SEARCH_RESULTS
 
     fun onQueryChange(query: String) {
         _state.update { it.copy(query = query) }
         loadJob?.cancel()
         restartPaging()
         if (query.isBlank()) {
-            _state.update { it.copy(mode = SearchMode.DISCOVER, error = null, selectedGenre = null, selectedGenreType = null) }
-            reloadDiscoverIfStale()
+            returnToDiscover()
             return
         }
         loadJob = viewModelScope.launchReporting {
@@ -391,6 +538,8 @@ class SearchViewModel(
             _state.update {
                 it.copy(
                     mode = SearchMode.GENRE_BROWSE,
+                    // A browse opened under a typed query whose debounce has not fired drops it: the debounce was cancelled above.
+                    query = "",
                     selectedGenre = genre,
                     selectedGenreType = type,
                     loading = true,
@@ -401,7 +550,7 @@ class SearchViewModel(
             discoverMedia(type, page = 1, genreId = genre.id, excludedGenreIds = muted.forType(type)).fold(
                 onSuccess = { page ->
                     _state.update {
-                        it.copy(loading = false, genreResults = page.items.filterNot(muted::hides), genrePage = page.page, genreTotalPages = page.totalPages)
+                        it.copy(loading = false, genreResults = page.items.filterNot(muted::hides), genrePage = page.page, genreTotalPages = page.totalPages, browseAnswered = true)
                     }
                 },
                 onFailure = { e -> _state.update { it.copy(loading = false, error = e.toUiText(UiText.Resource(Res.string.error_generic))) } },
@@ -409,22 +558,128 @@ class SearchViewModel(
         }
     }
 
-    /** Leaves [SearchMode.GENRE_BROWSE] back to the discover carousels. */
+    /** "On my services" for one [type] (#1136): switches to [SearchMode.SERVICE_BROWSE] and loads its first page. */
+    fun selectServices(type: MediaType) {
+        val ids = services
+        if (!online && _state.value.mode == SearchMode.SERVICE_BROWSE) {
+            // Offline, an open browse keeps its titles, but titles the current muting hides must leave it. A pending request
+            // is cancelled: its answer would use the muting it started with. Reconnection loads the browse again. A first page
+            // that had not answered leaves nothing to keep: the screen says it is offline (showsBrowseOffline), not "no titles".
+            val muted = muting.effective.without(type, null)
+            loadJob?.cancel()
+            restartPaging()
+            _state.update { it.copy(loading = false, genreResults = it.genreResults.filterNot(muted::hides)) }
+            return
+        }
+        // Services, a network, the first muting and the region: without all four there is no browse to start.
+        if (!servicesOffered()) return
+        val askIn = region ?: return
+        loadJob?.cancel()
+        restartPaging()
+        browseRegion = askIn
+        loadJob = viewModelScope.launchReporting {
+            val muted = muting.effective.without(type, null)
+            // Results already on screen are re-filtered now, so a muting change that the refresh then fails to answer cannot leave them.
+            _state.update {
+                it.copy(
+                    mode = SearchMode.SERVICE_BROWSE,
+                    // As in selectGenre: the typed query's debounce was cancelled above, so the query goes with it.
+                    query = "",
+                    selectedGenre = null,
+                    selectedGenreType = type,
+                    loading = true,
+                    error = null,
+                    genreResults = it.genreResults.filterNot(muted::hides),
+                )
+            }
+            discoverMedia.onServices(type, page = 1, services = ids, excludedGenreIds = muted.forType(type), region = askIn).fold(
+                onSuccess = { page ->
+                    _state.update {
+                        it.copy(loading = false, genreResults = page.items.filterNot(muted::hides), genrePage = page.page, genreTotalPages = page.totalPages, browseAnswered = true)
+                    }
+                },
+                onFailure = { e -> _state.update { it.copy(loading = false, error = e.toUiText(UiText.Resource(Res.string.error_generic))) } },
+            )
+        }
+    }
+
+    /**
+     * Loads the "On my services" shelf on Discover: the first page of movies, then of shows, on the person's services.
+     * Online only and not stored: offline it is empty and nothing is requested. Asked in the current [region]; a region
+     * change clears it and asks again (see [invalidateServiceResults]). A failed request leaves the shelf empty without an error: the
+     * shelf is an extra row, and the rest of Discover already says what is wrong. [fresh] is an explicit refresh's
+     * request for a current answer, past the HTTP cache (as Discover's own shelves are); any other load stays cached.
+     */
+    private fun reloadServiceShelf(fresh: Boolean = false) {
+        val ids = services
+        shelfJob?.cancel()
+        if (ids.isEmpty() || !online) {
+            _state.update { it.copy(serviceShelf = emptyList()) }
+            return
+        }
+        // Like every Discover load, the shelf waits for the first muting and region; their collectors call this again then.
+        val askIn = region
+        if (!mutingKnown || askIn == null) return
+        val mutedNow = muting.effective
+        // The shelf on screen is re-filtered for the new muting now, so a failed refresh cannot keep a title it now excludes.
+        _state.update { it.copy(serviceShelf = it.serviceShelf.filterNot(mutedNow::hides)) }
+        shelfJob = viewModelScope.launchReporting {
+            val results = listOf(MediaType.MOVIE, MediaType.TV).map { type ->
+                discoverMedia.onServices(type, page = 1, services = ids, excludedGenreIds = mutedNow.forType(type), fresh = fresh, region = askIn)
+            }
+            // A failed refresh leaves no shelf rather than the old one: a title from the previous filters must not show as current.
+            val shelf = if (results.any { it.isFailure }) {
+                emptyList()
+            } else {
+                results.flatMap { it.getOrThrow().items.filterNot(mutedNow::hides).take(SERVICE_SHELF_PER_TYPE) }
+            }
+            _state.update { it.copy(serviceShelf = shelf) }
+        }
+    }
+
+    /**
+     * Back from a [SearchMode.GENRE_BROWSE] or [SearchMode.SERVICE_BROWSE] to the discover carousels. A query typed in
+     * the browse whose debounce has not fired yet is dropped with it: this cancels that debounce, so keeping the text
+     * would leave a query that no search will ever answer (see [searchPending]).
+     */
     fun clearGenre() {
         loadJob?.cancel()
         restartPaging()
+        browseRegion = null
+        returnToDiscover()
+    }
+
+    /**
+     * The one way back to Discover, for a cleared query and for Back alike. Whatever was loading (a browse's first page,
+     * a cold Discover load, a search) has just been cancelled, and nothing else clears `loading`, so Discover would keep
+     * its skeleton up. Discover with no content (a cold load cancelled or failed, also by a browse opened during it) is
+     * started again here: the error is cleared, so leaving it would show no shelves, no error and no Retry. Otherwise
+     * nothing reloads it unless it is stale.
+     */
+    private fun returnToDiscover() {
+        val s = _state.value
+        val discoverNeverLoaded = s.movieGenres.isEmpty() && s.tvGenres.isEmpty() &&
+            s.popularMovies.isEmpty() && s.popularTv.isEmpty()
         _state.update {
             it.copy(
                 mode = SearchMode.DISCOVER,
+                query = "",
+                error = null,
                 selectedGenre = null,
                 selectedGenreType = null,
                 genreResults = emptyList(),
                 genrePage = 1,
                 genreTotalPages = 1,
-                error = null,
+                browseAnswered = false,
+                loading = false,
             )
         }
-        reloadDiscoverIfStale()
+        when {
+            discoverStale -> reloadDiscoverIfStale()
+
+            // The first Discover waits for the first muting (see the muting collector), so it is not started before it.
+            discoverNeverLoaded && mutingKnown -> loadDiscover()
+        }
     }
 
     /** Loads the next page for whichever paged mode is active; a no-op in [SearchMode.DISCOVER]. */
@@ -434,6 +689,7 @@ class SearchViewModel(
         when (s.mode) {
             SearchMode.SEARCH_RESULTS -> if (s.canLoadMoreResults) pageJob = viewModelScope.launchReporting { runSearch(s.query, s.resultsPage + 1) }
             SearchMode.GENRE_BROWSE -> if (s.canLoadMoreGenreResults) loadMoreGenreResults(s)
+            SearchMode.SERVICE_BROWSE -> if (s.canLoadMoreGenreResults) loadMoreServiceResults(s)
             SearchMode.DISCOVER -> Unit
         }
     }
@@ -445,6 +701,13 @@ class SearchViewModel(
      */
     fun retry() {
         val s = _state.value
+        // A Retry still on screen while a typed query waits on its debounce runs that search now: reloading what is
+        // underneath would cancel the debounce and leave the query unanswered.
+        if (searchPending(s)) {
+            loadJob?.cancel()
+            loadJob = viewModelScope.launchReporting { runSearch(s.query, page = 1) }
+            return
+        }
         if (s.mode == SearchMode.DISCOVER) {
             // A Discover load in flight is not restarted: a second request would cancel the first and ask TMDB twice
             // (#965). The Retry is recorded instead, and that load's outcome follows the person's request (#980).
@@ -482,9 +745,16 @@ class SearchViewModel(
      */
     private fun reload(userInitiated: Boolean = false) {
         val s = _state.value
+        // Backstop for every automatic caller: a typed query still waiting on its debounce is not cancelled by a restart.
+        if (!userInitiated && searchPending(s)) return
         when (s.mode) {
             // An explicit retry asks the network even when the stored copy is still fresh (#724).
-            SearchMode.DISCOVER -> loadDiscover(forced = true, userInitiated = userInitiated)
+            SearchMode.DISCOVER -> {
+                loadDiscover(forced = true, userInitiated = userInitiated)
+                // The shelf is the one Discover part that is never stored, so a reconnection or a Retry refills it (#1136).
+                // Only the person's own Retry or Refresh asks TMDB for a current shelf; a reconnection stays cached.
+                reloadServiceShelf(fresh = userInitiated)
+            }
 
             SearchMode.SEARCH_RESULTS -> {
                 loadJob?.cancel()
@@ -496,6 +766,8 @@ class SearchViewModel(
                 val type = s.selectedGenreType
                 if (genre != null && type != null) selectGenre(genre, type)
             }
+
+            SearchMode.SERVICE_BROWSE -> s.selectedGenreType?.let { selectServices(it) }
         }
     }
 
@@ -507,12 +779,11 @@ class SearchViewModel(
      */
     private fun onMutingChanged() {
         val s = _state.value
-        val searchPending = s.mode == SearchMode.DISCOVER && s.query.isNotBlank()
-        if (s.mode != SearchMode.DISCOVER || searchPending) {
+        if (s.mode != SearchMode.DISCOVER || searchPending(s)) {
             discoverStale = true
             staleMarks++
         }
-        if (!searchPending) reload()
+        reload()
     }
 
     private fun reloadDiscoverIfStale() {
@@ -621,6 +892,37 @@ class SearchViewModel(
             discoverMedia(type, current.genrePage + 1, genre.id, muted.forType(type), shown = shown).fold(
                 onSuccess = { page ->
                     _state.update {
+                        it.copy(
+                            loadingMore = false,
+                            genreResults = it.genreResults + page.items.filterNot(muted::hides),
+                            genrePage = page.page,
+                            genreTotalPages = page.totalPages,
+                        )
+                    }
+                },
+                onFailure = { e -> _state.update { it.copy(loadingMore = false, error = e.toUiText(UiText.Resource(Res.string.error_generic))) } },
+            )
+        }
+    }
+
+    private fun loadMoreServiceResults(current: SearchUiState) {
+        val type = current.selectedGenreType ?: return
+        val ids = services
+        // The next page is asked in the region the browse's first page was. A browse whose region has gone (a region
+        // change restarts it) has no next page here, so a page from two regions is never assembled.
+        val askIn = browseRegion
+        // Offline there is no next page to ask for: the browse keeps what it shows (#1136).
+        if (ids.isEmpty() || !online) return
+        if (askIn == null || askIn != region) return
+        pageJob = viewModelScope.launchReporting {
+            _state.update { it.copy(loadingMore = true) }
+            val muted = muting.effective.without(type, null)
+            val shown = current.genreResults.idSet()
+            discoverMedia.onServices(type, current.genrePage + 1, services = ids, excludedGenreIds = muted.forType(type), shown = shown, region = askIn).fold(
+                onSuccess = { page ->
+                    _state.update {
+                        // The region changed while this page was asked for: it belongs to a browse no longer on screen.
+                        if (browseRegion != askIn) return@update it.copy(loadingMore = false)
                         it.copy(
                             loadingMore = false,
                             genreResults = it.genreResults + page.items.filterNot(muted::hides),
@@ -833,5 +1135,8 @@ class SearchViewModel(
 
     private companion object {
         const val DEBOUNCE_MS = 300L
+
+        /** How many titles the "On my services" shelf takes from each of movies and shows (#1136). */
+        const val SERVICE_SHELF_PER_TYPE = 10
     }
 }

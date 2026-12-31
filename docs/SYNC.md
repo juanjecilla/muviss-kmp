@@ -613,6 +613,57 @@ to the marks; a group that is already dirty keeps the marks it has, including
 one on a member changed back to its first-run value, so that member still
 keeps its local value at the next merge.
 
+A fresh install's region is seeded from the device (#1304), and the seed is
+not a choice. A third reserved row, `_regionSeeded`, says so: the row that
+creates the settings row writes it when the seed is not `US`, and every write
+whose region a person, a backup or the account supplied removes it, even when
+that region equals the seed (a region setter, a pull, a winning stamped
+restore, a legacy restore that takes the file's region, a landed push that
+took the account's region, discarding local data). A write that leaves the
+seed in place keeps it: a legacy restore of `US` or a losing stamped one, a
+change to another preference, a pull of this device's own group coming back,
+a push made when the account had no copy, which sends the seed itself as an
+older device sends its untouched `US`, and a push merged with the account's
+copy of this device's own earlier upload of the seed. That copy is recognised
+by the seed's upload records, one reserved row per push that sent the seed,
+`_regionSeedSent:<stamp>` with `seq` the group stamp it sent. Each is added
+just before its send, so an acknowledgement lost to a timeout still counts,
+and only added to: a send that fails before it lands never replaces the record
+of an earlier one that landed, so a retry still recognises the account's copy
+at that older stamp. A landed push does not retire older records either: they
+belong to the device, not to one account, and a merge back into an account this
+device pushed to before finds its copy at one of them. The set keeps the
+newest eight, and that is an accepted limit (#2050): an account this device
+last pushed to more than eight seed pushes ago reads as having supplied its
+region. An account copy holding the seed at a recorded stamp is this
+device's own, and only then: a theme edit since then does not turn the seed
+into a choice, a copy at an equal stamp holding another region is the
+account's, and so is a copy holding the seed at a stamp no send recorded, even
+the stamp being sent. Equal stamps prove nothing on their own: every legacy
+restore writes the fixed stamp `1`, so two devices reach it independently.
+Two limits are accepted, because the wire carries no provenance (#2050). Once
+another device has pulled the uploaded seed and pushed the group again, its
+copy has a stamp this device never sent, and its region is the account's (as
+an older device's untouched `US` is). And a send that failed is still
+recorded, since it may have landed, so an independent copy holding the same
+region at that very stamp reads as this device's. While the
+row exists, every value-derived mask leaves the region bit out, so
+owner adoption never offers the seed over the account's region, and a legacy
+restore fills the region as it fills `US`. The group stamp cannot carry this:
+any other preference moves it. Every write that removes `_regionSeeded`
+removes the upload records with it. `resetCursors` keeps both, so "resync
+everything" and a merge into another account leave them as they were; discarding
+local data for another account and Delete all data
+remove them, and after Delete all data the re-seeded row writes the flag again.
+`RegionSeedProvenanceGridTest` (`:core:sync`) pins the whole grid of events:
+uploads, theme-only edits after one, lost acknowledgements, sends that fail
+once or twice before a retry lands (after a newer edit, after a lost
+acknowledgement, across an app restart, before an account change), a merge
+back into an account pushed to before, account
+copies older, equal and newer, stamp collisions (the legacy stamp `1`, a group
+stamped `0`, an unsent copy at the read's own stamp), resync everything and an
+account change either way.
+
 One cost is accepted: an unsent edit to one member is replaced by an account
 group that is newer than it, because the group is one row with one stamp.
 

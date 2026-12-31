@@ -2,6 +2,7 @@
 
 package com.codingpit.muviss.feature.settings.data
 
+import app.cash.sqldelight.async.coroutines.await
 import app.cash.sqldelight.async.coroutines.awaitAsList
 import app.cash.sqldelight.async.coroutines.awaitAsOne
 import com.codingpit.muviss.core.common.AppDispatchers
@@ -30,6 +31,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 /** EPIC 29 (#72): a backup you can restore. */
+@Suppress("LargeClass") // one restore suite: every case shares its database, exporter and legacy-file helpers
 class BackupRestoreTest {
 
     private val dispatchers = object : AppDispatchers {
@@ -314,6 +316,7 @@ class BackupRestoreTest {
                 mutedGenresInSearch = false,
                 stampEpochMs = 0L,
                 isDirty = true,
+                regionSupplied = false,
             ).await()
         }
 
@@ -345,6 +348,69 @@ class BackupRestoreTest {
         assertEquals("FR", row.region, "chosen here, so the legacy file keeps it")
         assertEquals(4_000L, row.displayPreferencesUpdatedAtEpochMs, "a real stamp is never lowered to 0")
         assertEquals(true, row.displayPreferencesDirty)
+    }
+
+    /** A legacy file (no group stamp) from a device whose region was [region]. */
+    private suspend fun legacyFileWithRegion(region: String): String {
+        val source = newDatabase()
+        source.appSettingsQueries.ensureRow()
+        source.appSettingsQueries.updateRegion(region)
+        return legacy(exporter(source).exportData())
+    }
+
+    @Test
+    fun `a legacy file replaces a region that was only seeded from the device`() = runTest {
+        val backup = legacyFileWithRegion("FR")
+        val fresh = newDatabase()
+        fresh.appSettingsQueries.ensureRowForRegion("ES").await()
+
+        restorer(fresh).restore(backup)
+
+        val row = fresh.appSettingsQueries.selectSettings().awaitAsOne()
+        assertEquals("FR", row.region)
+        assertEquals(DisplayPreferencesRestorer.LEGACY_RESTORE_STAMP, row.displayPreferencesUpdatedAtEpochMs)
+    }
+
+    @Test
+    fun `a legacy file keeps a region chosen on this device`() = runTest {
+        val backup = legacyFileWithRegion("FR")
+        val local = newDatabase()
+        local.appSettingsQueries.ensureRowForRegion("ES").await()
+        local.appSettingsQueries.updateRegionStamped("ES", 4_000L).await()
+
+        restorer(local).restore(backup)
+
+        assertEquals("ES", local.appSettingsQueries.selectSettings().awaitAsOne().region)
+    }
+
+    /** The theme moves the group stamp, but it is not a region choice: the seed still yields (#1304). */
+    @Test
+    fun `a legacy file replaces a seeded region after only the theme changed`() = runTest {
+        val backup = legacyFileWithRegion("FR")
+        val fresh = newDatabase()
+        fresh.appSettingsQueries.ensureRowForRegion("ES").await()
+        fresh.appSettingsQueries.updateThemeStamped("DARK", 4_000L).await()
+
+        restorer(fresh).restore(backup)
+
+        val row = fresh.appSettingsQueries.selectSettings().awaitAsOne()
+        assertEquals("FR", row.region)
+        assertEquals("DARK", row.theme)
+        assertFalse(fresh.appSettingsQueries.selectRegionSeeded().awaitAsOne(), "a restored region is no longer the seed")
+    }
+
+    /** `US` in a legacy file is what every older install started on, so it says nothing about a choice. */
+    @Test
+    fun `a legacy file on the old default region leaves the device's seeded region`() = runTest {
+        val backup = legacyFileWithRegion("US")
+        val fresh = newDatabase()
+        fresh.appSettingsQueries.ensureRowForRegion("ES").await()
+
+        restorer(fresh).restore(backup)
+
+        val row = fresh.appSettingsQueries.selectSettings().awaitAsOne()
+        assertEquals("ES", row.region)
+        assertEquals(null, row.displayPreferencesUpdatedAtEpochMs)
     }
 
     @Test

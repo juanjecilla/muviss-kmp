@@ -68,6 +68,23 @@ class DiscoverMediaUseCase(private val repository: SearchRepository) {
         shown: Set<MediaId> = emptySet(),
     ): Result<PagedResult<MediaSummary>> = repository.discover(type, page, genreId, excludedGenreIds)
         .map { it.copy(items = it.items.withoutShown(shown)) }
+
+    /**
+     * "On my services" (#1136): the same browse narrowed to titles on one of [services] (TMDB provider ids). [fresh] is an
+     * explicit refresh's request for a current answer, as [SearchRepository.discoverOnServices] takes it. [region] is the
+     * watch-provider region to ask in; null is the configured one.
+     */
+    @Suppress("LongParameterList") // the browse's own inputs (type, page, services, muting, shown ids) plus the refresh flag and region
+    suspend fun onServices(
+        type: MediaType,
+        page: Int,
+        services: Set<Int>,
+        excludedGenreIds: Set<String> = emptySet(),
+        shown: Set<MediaId> = emptySet(),
+        fresh: Boolean = false,
+        region: String? = null,
+    ): Result<PagedResult<MediaSummary>> = repository.discoverOnServices(type, page, services, excludedGenreIds, fresh, region)
+        .map { it.copy(items = it.items.withoutShown(shown)) }
 }
 
 /** Loads the localized genre list backing the discover chip rows. */

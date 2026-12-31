@@ -120,6 +120,31 @@ class LocalDataEraserTest {
         assertEquals("SYSTEM", database.appSettingsQueries.selectSettings().awaitAsOne().theme)
     }
 
+    /** The re-seeded region is a seed, as on a fresh install: the erase's cursor wipe must not drop that (#1304). */
+    @Test
+    fun `after deleting everything the device's region is seeded again, as a seed`() = runTest {
+        val database = inMemoryDatabase()
+        database.appSettingsQueries.ensureRow()
+        database.appSettingsQueries.updateRegionStamped("FR", 100L).await()
+        val erasures = DataEraseFence()
+        val secrets = InMemorySecretStore()
+        val ownKey = OwnTmdbKey(secrets, HttpClient(MockEngine { respond("{}", HttpStatusCode.OK) }), erasures)
+
+        SqlDelightLocalDataEraser(
+            database,
+            dispatchers,
+            ownKey,
+            secrets,
+            widgetRefresher = WidgetRefresher {},
+            syncBackend = NoOpSyncBackend(),
+            erasures = erasures,
+            newRowRegion = { "ES" },
+        ).deleteAllData()
+
+        assertEquals("ES", database.appSettingsQueries.selectSettings().awaitAsOne().region)
+        assertTrue(database.appSettingsQueries.selectRegionSeeded().awaitAsOne(), "the erase leaves a fresh install's seed, not a choice")
+    }
+
     @Test
     fun `a backup choice made before deleting everything does not come back after it`() = runTest {
         val database = inMemoryDatabase()
@@ -155,7 +180,10 @@ class LocalDataEraserTest {
         ).deleteAllData()
         advanceUntilIdle()
 
-        assertEquals(null, database.appSettingsQueries.selectSettings().awaitAsOneOrNull())
+        // The row comes back as a fresh install's (#1304), and the tap parked before the erase did not land on it (#82).
+        val row = database.appSettingsQueries.selectSettings().awaitAsOne()
+        assertEquals(false, row.deviceBackupEnabled)
+        assertEquals(null, row.displayPreferencesUpdatedAtEpochMs)
         // The one row the erase writes: when it ran, so a tap in another process made before it is dropped (#82).
         assertTrue(database.localEraseQueries.selectLastErase().awaitAsOneOrNull() != null, "Delete all data stamps localErase")
     }

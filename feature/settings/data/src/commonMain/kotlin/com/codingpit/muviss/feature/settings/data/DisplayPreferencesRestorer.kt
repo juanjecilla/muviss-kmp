@@ -1,5 +1,6 @@
 package com.codingpit.muviss.feature.settings.data
 
+import app.cash.sqldelight.async.coroutines.awaitAsOne
 import app.cash.sqldelight.async.coroutines.awaitAsOneOrNull
 import com.codingpit.muviss.core.database.MuvissDatabase
 import com.codingpit.muviss.core.sync.MutedGenreChoiceOrder
@@ -19,6 +20,12 @@ import com.codingpit.muviss.feature.settings.domain.MutedGenresCodec
  * group still wins, but never `0`, which is `26.sqm`'s backfill alone. Sync replaces a dirty group stamped
  * `0` whole, so a restore left at `0` would be lost to the account's copy of the same age, including the
  * one this device is pushing at that moment (ADR 0036, #801).
+ *
+ * The region is filled over `US`, which `ensureRow` seeds, and over the device's seeded region (#1304), told apart by
+ * `selectRegionSeeded` and not by the group stamp, which any other preference moves. A legacy file's region that
+ * replaces a seed is recorded as the file's even when it equals the seed: the seed's provenance goes and the region is
+ * marked changed, so a later legacy file cannot replace it. A legacy `US` never replaces a seed, because every older
+ * install started there whether or not anyone chose it, and it leaves the seed a seed.
  *
  * Device switches are never written here. Callers run this inside the restore's transaction.
  */
@@ -62,14 +69,16 @@ internal class DisplayPreferencesRestorer(private val database: MuvissDatabase) 
             // A losing or tied stamp keeps the local group, but it must not skip the legacy list below: that
             // list sits outside the group and has its own rule.
             if (wins(backupStamp, local.displayPreferencesUpdatedAtEpochMs)) {
-                writeGroup(backup.toGroup(), stamp = backupStamp)
+                writeGroup(backup.toGroup(), stamp = backupStamp, regionSupplied = true)
                 queries.markEveryDisplayPreferencesMember().await()
             }
         } else {
+            // The file supplies the region over a seed (#1304): recorded even when it equals the seed (see the class KDoc).
+            val adoptsRegion = queries.selectRegionSeeded().awaitAsOne() && backup.region != DEFAULT_REGION
             val merged = Group(
                 theme = if (localGroup.theme == DEFAULT_THEME) backup.theme else localGroup.theme,
                 language = if (localGroup.language == DEFAULT_LANGUAGE) backup.language else localGroup.language,
-                region = if (localGroup.region == DEFAULT_REGION) backup.region else localGroup.region,
+                region = if (localGroup.region == DEFAULT_REGION || adoptsRegion) backup.region else localGroup.region,
                 animationsEnabled = if (localGroup.animationsEnabled) backup.animationsEnabled else localGroup.animationsEnabled,
                 triageDeckAnimations = if (localGroup.triageDeckAnimations) backup.triageDeckAnimations else localGroup.triageDeckAnimations,
                 tickAnimations = if (localGroup.tickAnimations) backup.tickAnimations else localGroup.tickAnimations,
@@ -78,8 +87,8 @@ internal class DisplayPreferencesRestorer(private val database: MuvissDatabase) 
                 triageSnoozePlacement = if (localGroup.triageSnoozePlacement == DEFAULT_SNOOZE_PLACEMENT) backup.triageSnoozePlacement else localGroup.triageSnoozePlacement,
                 mutedGenresInSearch = if (!localGroup.mutedGenresInSearch) backup.mutedGenresInSearch else localGroup.mutedGenresInSearch,
             )
-            if (merged != localGroup) {
-                writeGroup(merged, stamp = (local.displayPreferencesUpdatedAtEpochMs ?: 0L).coerceAtLeast(LEGACY_RESTORE_STAMP))
+            if (merged != localGroup || adoptsRegion) {
+                writeGroup(merged, stamp = (local.displayPreferencesUpdatedAtEpochMs ?: 0L).coerceAtLeast(LEGACY_RESTORE_STAMP), regionSupplied = adoptsRegion)
             }
         }
     }
@@ -142,7 +151,11 @@ internal class DisplayPreferencesRestorer(private val database: MuvissDatabase) 
         return true
     }
 
-    private suspend fun writeGroup(group: Group, stamp: Long) {
+    /**
+     * Writes [group] dirty. [regionSupplied] says its region is the file's, not a seed this device kept (#1304): the
+     * seed's provenance goes and the region is marked changed, even when the value equals the seed.
+     */
+    private suspend fun writeGroup(group: Group, stamp: Long, regionSupplied: Boolean) {
         database.appSettingsQueries.restoreDisplayPreferences(
             theme = group.theme,
             language = group.language,
@@ -156,6 +169,7 @@ internal class DisplayPreferencesRestorer(private val database: MuvissDatabase) 
             mutedGenresInSearch = group.mutedGenresInSearch,
             stampEpochMs = stamp,
             isDirty = true,
+            regionSupplied = regionSupplied,
         ).await()
     }
 

@@ -63,6 +63,7 @@ class DisplayPreferencesSyncTest {
             mutedGenresInSearch = false,
             stampEpochMs = 0L,
             isDirty = true,
+            regionSupplied = false,
         ).await()
     }
 
@@ -82,6 +83,7 @@ class DisplayPreferencesSyncTest {
             mutedGenresInSearch = now.mutedGenresInSearch,
             stampEpochMs = maxOf(now.displayPreferencesUpdatedAtEpochMs ?: 0L, 1L),
             isDirty = true,
+            regionSupplied = false,
         ).await()
     }
 
@@ -335,6 +337,7 @@ class DisplayPreferencesSyncTest {
                     mutedGenresInSearch = false,
                     stampEpochMs = 1_000L,
                     isDirty = true,
+                    regionSupplied = false,
                 ).await()
             }
         }
