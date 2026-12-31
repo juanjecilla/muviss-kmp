@@ -1,5 +1,6 @@
 package com.codingpit.muviss.core.database
 
+import app.cash.sqldelight.Transacter
 import app.cash.sqldelight.db.QueryResult
 import app.cash.sqldelight.db.SqlCursor
 import app.cash.sqldelight.db.SqlDriver
@@ -23,7 +24,8 @@ fun interface NewRowRegionSource {
  * preference stamp and is not dirty, so it cannot beat another device's or a backup's real choice. The statement
  * is the same as `AppSettings.sq`'s `ensureRowForRegion`; keep the two in step.
  *
- * It runs once, before the first statement. On the native drivers that is synchronous (the first answer is a
+ * It runs once, before the first statement or transaction. A transaction seeds before it begins, so a rollback
+ * cannot take the row away while [seeded] still says it is there. On the native drivers that is synchronous (the first answer is a
  * `QueryResult.Value`). On web the first answer is an `AsyncValue`, so every statement waits for the seed under a
  * mutex until it has landed.
  */
@@ -34,6 +36,8 @@ class NewRowSeedingDriver(
 
     private val mutex = Mutex()
     private var seeded = false
+
+    override fun newTransaction(): QueryResult<Transacter.Transaction> = afterSeed { delegate.newTransaction() }
 
     override fun execute(
         identifier: Int?,
