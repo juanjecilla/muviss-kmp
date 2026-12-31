@@ -78,7 +78,7 @@ internal class CountingMetadata(
     override suspend fun summary(id: MediaId): MediaSummary = error("summary is not used by this test")
     override suspend fun details(id: MediaId): MediaDetails = error("a pick reads the library, not TMDB details")
 
-    override suspend fun discoverFiltered(type: MediaType, page: Int, filters: DiscoverFilters): PagedResult<MediaSummary> {
+    override suspend fun discoverFiltered(type: MediaType, page: Int, filters: DiscoverFilters, fresh: Boolean): PagedResult<MediaSummary> {
         count("discover")
         return PagedResult(discover[type].orEmpty(), page = page, totalPages = 1)
     }

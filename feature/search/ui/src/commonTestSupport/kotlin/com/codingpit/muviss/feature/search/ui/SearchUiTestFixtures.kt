@@ -125,6 +125,11 @@ internal class FakeMutingApi(configured: MutedGenres = MutedGenres.NONE, inSearc
     val inSearch = MutableStateFlow(inSearch)
     val showMuted = MutableStateFlow(false)
 
+    /** The stored watch-provider region; a test changes it as Settings would. */
+    val region = MutableStateFlow("US")
+
+    override fun observeWatchRegion(): Flow<String> = region
+
     override fun observeMuting(): Flow<GenreMuting> = combine(this.configured, showMuted, this.inSearch) { muted, show, search -> GenreMuting(muted, show, search) }
 
     override fun setShowMutedThisSession(show: Boolean) {
