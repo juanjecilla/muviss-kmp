@@ -278,11 +278,20 @@ class SearchViewModel(
                 val browsing = _state.value
                 if (browsing.mode == SearchMode.SERVICE_BROWSE) {
                     val type = browsing.selectedGenreType
-                    if (type == null || ids.isEmpty() || !online) {
-                        clearGenre()
-                    } else {
-                        _state.update { it.copy(genreResults = emptyList(), genrePage = 1, genreTotalPages = 1) }
-                        selectServices(type)
+                    when {
+                        // selectServices and clearGenre both cancel the debounce that will run the typed search. The old
+                        // browse is still invalidated, so its titles cannot outlive the services they came from.
+                        searchPending(browsing) -> {
+                            restartPaging()
+                            _state.update { it.copy(genreResults = emptyList(), genrePage = 1, genreTotalPages = 1) }
+                        }
+
+                        type == null || ids.isEmpty() || !online -> clearGenre()
+
+                        else -> {
+                            _state.update { it.copy(genreResults = emptyList(), genrePage = 1, genreTotalPages = 1) }
+                            selectServices(type)
+                        }
                     }
                 }
                 reloadServiceShelf()
@@ -332,8 +341,7 @@ class SearchViewModel(
                 reloadServiceShelf()
                 // An open browse was left as it was while offline. It loads again now, on the current muting. A typed query
                 // still inside its debounce is not reloaded: reload() would cancel that pending search and nothing would run it.
-                val s = _state.value
-                if (isOnline && s.mode == SearchMode.SERVICE_BROWSE && s.query.isBlank()) reload()
+                if (isOnline && _state.value.mode == SearchMode.SERVICE_BROWSE) reload()
             }
             .launchInReporting(viewModelScope)
         // A failure shown while offline retries itself when the connection
@@ -362,12 +370,22 @@ class SearchViewModel(
      * A failure the person can see and a reconnection can fix: the error screen, or a saved Discover copy whose
      * refresh failed (#724). The copy counts only while Discover itself is showing: a typed query has its own
      * pending search, and a retry would cancel it. Both retry on reconnection, so a copy is not stale until a tap.
+     * A pending search hides the failure too ([searchPending]): the reconnection is then remembered, not spent.
      */
     private fun showsFailure(): Boolean {
         val s = _state.value
+        if (searchPending(s)) return false
         val discoverShowing = s.mode == SearchMode.DISCOVER && s.query.isBlank()
         return s.error != null || (discoverShowing && s.discoverSaved)
     }
+
+    /**
+     * One definition for every automatic restart (a reconnection, a muting change, a service change, the browse's own
+     * retry): a typed query has been entered and no search has run yet, because the debounce is still waiting. Discover
+     * or a browse is showing underneath it, and each restart cancels the job that would run that search. SEARCH_RESULTS
+     * is not pending: its own reload re-runs the same query at once, so it is never blocked.
+     */
+    private fun searchPending(s: SearchUiState = _state.value): Boolean = s.query.isNotBlank() && s.mode != SearchMode.SEARCH_RESULTS
 
     fun onQueryChange(query: String) {
         _state.update { it.copy(query = query) }
@@ -562,6 +580,8 @@ class SearchViewModel(
      */
     private fun reload(userInitiated: Boolean = false) {
         val s = _state.value
+        // Backstop for every automatic caller: a typed query still waiting on its debounce is not cancelled by a restart.
+        if (!userInitiated && searchPending(s)) return
         when (s.mode) {
             // An explicit retry asks the network even when the stored copy is still fresh (#724).
             SearchMode.DISCOVER -> {
@@ -593,12 +613,11 @@ class SearchViewModel(
      */
     private fun onMutingChanged() {
         val s = _state.value
-        val searchPending = s.mode == SearchMode.DISCOVER && s.query.isNotBlank()
-        if (s.mode != SearchMode.DISCOVER || searchPending) {
+        if (s.mode != SearchMode.DISCOVER || searchPending(s)) {
             discoverStale = true
             staleMarks++
         }
-        if (!searchPending) reload()
+        reload()
     }
 
     private fun reloadDiscoverIfStale() {

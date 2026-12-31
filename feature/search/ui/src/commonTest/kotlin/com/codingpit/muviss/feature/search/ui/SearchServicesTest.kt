@@ -63,8 +63,12 @@ class SearchServicesTest {
         /** The page count every answer reports; null means the requested page is the last one. */
         var pagesTotal: Int? = null
 
+        /** Every services request fails while this is set, as a browse does when the network is gone. */
+        var failServices = false
+
         override suspend fun discoverOnServices(type: MediaType, page: Int, services: Set<Int>, excludedGenreIds: Set<String>): Result<PagedResult<MediaSummary>> {
             requests += Triple(type, services, excludedGenreIds)
+            if (failServices) return Result.failure(IllegalStateException("offline"))
             return Result.success(PagedResult(onServices(type, services, excludedGenreIds), page = page, totalPages = pagesTotal ?: page))
         }
     }
@@ -453,6 +457,164 @@ class SearchServicesTest {
         assertEquals(SearchMode.SEARCH_RESULTS, vm.state.value.mode, "the pending search runs instead of being replaced by the browse")
         assertEquals(listOf(typed), vm.state.value.results)
     }
+
+    /** A reconnection with a service browse's error on screen: the error retry must not cancel the typed search waiting on its debounce. */
+    @Test
+    fun a_reconnection_with_a_browse_error_leaves_a_pending_typed_search_to_run() = runTest {
+        val typed = MediaSummary(MediaId.tmdbMovie("9"), "Typed match")
+        val repo = ServicesRepo(FakeRepo(searchResult = { Result.success(PagedResult(listOf(typed), it, it)) }), { _, _, _ -> listOf(movie) })
+        repo.failServices = true
+        val connectivity = FakeConnectivity(initial = true)
+        val vm = browseViewModel(repo, connectivity)
+        advanceUntilIdle()
+        vm.selectServices(MediaType.MOVIE)
+        advanceUntilIdle()
+        assertTrue(vm.state.value.error != null, "the browse failed, so the error is on screen")
+
+        connectivity.online.value = false
+        advanceUntilIdle()
+        repo.failServices = false
+        vm.onQueryChange("typed")
+        connectivity.online.value = true
+        advanceUntilIdle()
+
+        assertEquals(SearchMode.SEARCH_RESULTS, vm.state.value.mode, "the typed search runs instead of the browse retrying over it")
+        assertEquals(listOf(typed), vm.state.value.results)
+    }
+
+    /** The reconnection that a pending search skipped is still owed: when the search fails, it is retried once. */
+    @Test
+    fun a_reconnection_skipped_for_a_pending_search_is_retried_when_that_search_fails() = runTest {
+        val typed = MediaSummary(MediaId.tmdbMovie("9"), "Typed match")
+        var searches = 0
+        val repo = ServicesRepo(
+            FakeRepo(searchResult = {
+                searches++
+                if (searches == 1) Result.failure(IllegalStateException("offline")) else Result.success(PagedResult(listOf(typed), it, it))
+            }),
+            { _, _, _ -> listOf(movie) },
+        )
+        val connectivity = FakeConnectivity(initial = true)
+        val vm = browseViewModel(repo, connectivity)
+        advanceUntilIdle()
+        vm.selectServices(MediaType.MOVIE)
+        advanceUntilIdle()
+        repo.failServices = true
+        vm.retry()
+        advanceUntilIdle()
+        assertTrue(vm.state.value.error != null)
+
+        connectivity.online.value = false
+        advanceUntilIdle()
+        vm.onQueryChange("typed")
+        connectivity.online.value = true
+        advanceUntilIdle()
+
+        assertEquals(2, searches, "the owed retry runs the failed search once more, and not before")
+        assertEquals(listOf(typed), vm.state.value.results)
+    }
+
+    /** A services change while a typed search waits: the open browse is invalidated, and the search still runs. */
+    @Test
+    fun a_services_change_during_a_pending_typed_search_keeps_the_search() = runTest {
+        val typed = MediaSummary(MediaId.tmdbMovie("9"), "Typed match")
+        val repo = ServicesRepo(FakeRepo(searchResult = { Result.success(PagedResult(listOf(typed), it, it)) }), { _, _, _ -> listOf(movie) })
+        val taste = MutableStateFlow(listOf(netflix))
+        val vm = browseViewModel(repo, taste = taste)
+        advanceUntilIdle()
+        vm.selectServices(MediaType.MOVIE)
+        advanceUntilIdle()
+        assertEquals(listOf(movie), vm.state.value.genreResults)
+
+        vm.onQueryChange("typed")
+        taste.value = listOf(netflix, TasteItem(TasteKind.SERVICE, "337", "Disney+"))
+        advanceUntilIdle()
+
+        assertEquals(SearchMode.SEARCH_RESULTS, vm.state.value.mode, "the services change does not replace the typed search")
+        assertEquals(listOf(typed), vm.state.value.results)
+    }
+
+    /** A muting change in an open service browse while a typed search waits: the search runs on the new muting. */
+    @Test
+    fun a_muting_change_in_a_service_browse_leaves_a_pending_typed_search_to_run() = runTest {
+        val typed = MediaSummary(MediaId.tmdbMovie("9"), "Typed match")
+        val repo = ServicesRepo(FakeRepo(searchResult = { Result.success(PagedResult(listOf(typed), it, it)) }), { _, _, _ -> listOf(movie) })
+        val muting = FakeMutingApi()
+        val vm = browseViewModel(repo, muting = muting)
+        advanceUntilIdle()
+        vm.selectServices(MediaType.MOVIE)
+        advanceUntilIdle()
+
+        vm.onQueryChange("typed")
+        muting.configured.value = MutedGenres(setOf(GenreKey(MediaType.MOVIE, action.id)))
+        advanceUntilIdle()
+
+        assertEquals(SearchMode.SEARCH_RESULTS, vm.state.value.mode, "the muting change does not replace the typed search")
+        assertEquals(listOf(typed), vm.state.value.results)
+    }
+
+    /** A muting change in an open genre browse while a typed search waits: the same guard, on the genre path. */
+    @Test
+    fun a_muting_change_in_a_genre_browse_leaves_a_pending_typed_search_to_run() = runTest {
+        val typed = MediaSummary(MediaId.tmdbMovie("9"), "Typed match")
+        val repo = FakeRepo(searchResult = { Result.success(PagedResult(listOf(typed), it, it)) })
+        val muting = FakeMutingApi()
+        val vm = browseViewModel(repo, muting = muting)
+        advanceUntilIdle()
+        vm.selectGenre(action, MediaType.MOVIE)
+        advanceUntilIdle()
+        assertEquals(SearchMode.GENRE_BROWSE, vm.state.value.mode)
+
+        vm.onQueryChange("typed")
+        muting.configured.value = MutedGenres(setOf(GenreKey(MediaType.MOVIE, "99")))
+        advanceUntilIdle()
+
+        assertEquals(SearchMode.SEARCH_RESULTS, vm.state.value.mode, "the muting change does not replace the typed search")
+        assertEquals(listOf(typed), vm.state.value.results)
+    }
+
+    /** Regression: with a search's own error on screen (no pending debounce), a reconnection still reruns that search. */
+    @Test
+    fun a_reconnection_still_reruns_a_failed_search_when_no_search_is_pending() = runTest {
+        val typed = MediaSummary(MediaId.tmdbMovie("9"), "Typed match")
+        var searches = 0
+        val repo = FakeRepo(searchResult = {
+            searches++
+            if (searches == 1) Result.failure(IllegalStateException("offline")) else Result.success(PagedResult(listOf(typed), it, it))
+        })
+        val connectivity = FakeConnectivity(initial = true)
+        val vm = browseViewModel(repo, connectivity)
+        advanceUntilIdle()
+        vm.onQueryChange("typed")
+        advanceUntilIdle()
+        assertTrue(vm.state.value.error != null)
+
+        connectivity.online.value = false
+        advanceUntilIdle()
+        connectivity.online.value = true
+        advanceUntilIdle()
+
+        assertEquals(2, searches)
+        assertEquals(listOf(typed), vm.state.value.results)
+    }
+
+    private fun browseViewModel(
+        repo: SearchRepository,
+        connectivity: ConnectivityMonitor = ConnectivityMonitor.AlwaysOnline,
+        muting: FakeMutingApi = FakeMutingApi(),
+        taste: Flow<List<TasteItem>> = flowOf(listOf(netflix)),
+    ) = SearchViewModel(
+        SearchMediaUseCase(repo),
+        DiscoverMediaUseCase(repo),
+        RecommendationsUseCase(repo),
+        FakeSearchCollectionApi(emptyList<CollectionSummary>()),
+        FakeTriageApi(),
+        muting,
+        DiscoverFeed(repo, NoDiscoverCache, FakeClock(epochMs = 0L)),
+        connectivity,
+        flowOf(false),
+        taste,
+    )
 
     /** A settings api whose muting arrives only when the test releases it. */
     private class LateMuting(private val configured: MutedGenres) : SettingsApi by FakeMutingApi(configured) {
