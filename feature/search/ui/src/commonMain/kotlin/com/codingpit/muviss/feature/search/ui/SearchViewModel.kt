@@ -392,8 +392,30 @@ class SearchViewModel(
         loadJob?.cancel()
         restartPaging()
         if (query.isBlank()) {
-            _state.update { it.copy(mode = SearchMode.DISCOVER, error = null, selectedGenre = null, selectedGenreType = null) }
-            reloadDiscoverIfStale()
+            // The typing just cancelled whatever was loading: a browse's first page, or a cold Discover load. Nothing else
+            // clears `loading` on the way back, so Discover would keep its skeleton up. A cold load that never finished
+            // left Discover empty with no error, and nothing reloads it unless it is stale, so it is started again here.
+            val s = _state.value
+            val discoverNeverLoaded = s.error == null && s.movieGenres.isEmpty() && s.tvGenres.isEmpty() &&
+                s.popularMovies.isEmpty() && s.popularTv.isEmpty()
+            _state.update {
+                it.copy(
+                    mode = SearchMode.DISCOVER,
+                    error = null,
+                    selectedGenre = null,
+                    selectedGenreType = null,
+                    genreResults = emptyList(),
+                    genrePage = 1,
+                    genreTotalPages = 1,
+                    loading = false,
+                )
+            }
+            when {
+                discoverStale -> reloadDiscoverIfStale()
+
+                // The first Discover waits for the first muting (see the muting collector), so it is not started before it.
+                discoverNeverLoaded && mutingKnown -> loadDiscover()
+            }
             return
         }
         loadJob = viewModelScope.launchReporting {
@@ -476,9 +498,10 @@ class SearchViewModel(
     /**
      * Loads the "On my services" shelf on Discover: the first page of movies, then of shows, on the person's services.
      * Online only and not stored: offline it is empty and nothing is requested. A failed request leaves the shelf empty without an error: the
-     * shelf is an extra row, and the rest of Discover already says what is wrong.
+     * shelf is an extra row, and the rest of Discover already says what is wrong. [fresh] is an explicit refresh's
+     * request for a current answer, past the HTTP cache (as Discover's own shelves are); any other load stays cached.
      */
-    private fun reloadServiceShelf() {
+    private fun reloadServiceShelf(fresh: Boolean = false) {
         val ids = services
         shelfJob?.cancel()
         if (ids.isEmpty() || !online) {
@@ -492,7 +515,7 @@ class SearchViewModel(
         _state.update { it.copy(serviceShelf = it.serviceShelf.filterNot(mutedNow::hides)) }
         shelfJob = viewModelScope.launchReporting {
             val results = listOf(MediaType.MOVIE, MediaType.TV).map { type ->
-                discoverMedia.onServices(type, page = 1, services = ids, excludedGenreIds = mutedNow.forType(type))
+                discoverMedia.onServices(type, page = 1, services = ids, excludedGenreIds = mutedNow.forType(type), fresh = fresh)
             }
             // A failed refresh leaves no shelf rather than the old one: a title from the previous filters must not show as current.
             val shelf = if (results.any { it.isFailure }) {
@@ -587,7 +610,8 @@ class SearchViewModel(
             SearchMode.DISCOVER -> {
                 loadDiscover(forced = true, userInitiated = userInitiated)
                 // The shelf is the one Discover part that is never stored, so a reconnection or a Retry refills it (#1136).
-                reloadServiceShelf()
+                // Only the person's own Retry or Refresh asks TMDB for a current shelf; a reconnection stays cached.
+                reloadServiceShelf(fresh = userInitiated)
             }
 
             SearchMode.SEARCH_RESULTS -> {

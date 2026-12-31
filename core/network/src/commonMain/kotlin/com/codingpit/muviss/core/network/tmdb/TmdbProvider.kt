@@ -141,7 +141,7 @@ class TmdbProvider internal constructor(
 
     override suspend fun discover(type: MediaType, page: Int, genreId: String?, excludedGenreIds: Set<String>, fresh: Boolean): PagedResult<MediaSummary> = discoverPage(type, page, DiscoverFilters(genreIds = setOfNotNull(genreId), excludedGenreIds = excludedGenreIds), fresh)
 
-    override suspend fun discoverFiltered(type: MediaType, page: Int, filters: DiscoverFilters): PagedResult<MediaSummary> = discoverPage(type, page, filters, fresh = false)
+    override suspend fun discoverFiltered(type: MediaType, page: Int, filters: DiscoverFilters, fresh: Boolean): PagedResult<MediaSummary> = discoverPage(type, page, filters, fresh)
 
     private suspend fun discoverPage(type: MediaType, page: Int, filters: DiscoverFilters, fresh: Boolean): PagedResult<MediaSummary> {
         val dto: TmdbPageDto = get("discover/${type.tmdbPath}", fresh = fresh) {

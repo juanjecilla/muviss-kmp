@@ -41,7 +41,7 @@ class TmdbSearchRepository(
 
     override suspend fun discover(type: MediaType, page: Int, genreId: String?, excludedGenreIds: Set<String>, fresh: Boolean): Result<PagedResult<MediaSummary>> = runOnIo { registry.require(SourceId.TMDB).discover(type, page, genreId, excludedGenreIds, fresh) }
 
-    override suspend fun discoverOnServices(type: MediaType, page: Int, services: Set<Int>, excludedGenreIds: Set<String>): Result<PagedResult<MediaSummary>> = runOnIo {
+    override suspend fun discoverOnServices(type: MediaType, page: Int, services: Set<Int>, excludedGenreIds: Set<String>, fresh: Boolean): Result<PagedResult<MediaSummary>> = runOnIo {
         // No services means no restriction: the TMDB builder would then drop with_watch_providers and return every title.
         if (services.isEmpty()) return@runOnIo PagedResult(items = emptyList(), page = page, totalPages = 0)
         // The same filter Next Pick's "only my services" sends (DiscoverSource): provider ids need the region.
@@ -49,6 +49,7 @@ class TmdbSearchRepository(
             type,
             page,
             DiscoverFilters(excludedGenreIds = excludedGenreIds, watchProviderIds = services, watchRegion = locale.region),
+            fresh,
         )
     }
 

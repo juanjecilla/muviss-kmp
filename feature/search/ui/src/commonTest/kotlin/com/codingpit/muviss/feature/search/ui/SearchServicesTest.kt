@@ -29,6 +29,7 @@ import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
@@ -66,7 +67,7 @@ class SearchServicesTest {
         /** Every services request fails while this is set, as a browse does when the network is gone. */
         var failServices = false
 
-        override suspend fun discoverOnServices(type: MediaType, page: Int, services: Set<Int>, excludedGenreIds: Set<String>): Result<PagedResult<MediaSummary>> {
+        override suspend fun discoverOnServices(type: MediaType, page: Int, services: Set<Int>, excludedGenreIds: Set<String>, fresh: Boolean): Result<PagedResult<MediaSummary>> {
             requests += Triple(type, services, excludedGenreIds)
             if (failServices) return Result.failure(IllegalStateException("offline"))
             return Result.success(PagedResult(onServices(type, services, excludedGenreIds), page = page, totalPages = pagesTotal ?: page))
@@ -238,7 +239,7 @@ class SearchServicesTest {
     fun a_failed_shelf_refresh_shows_no_shelf_rather_than_the_old_filters_titles() = runTest {
         var failing = false
         val repo = object : SearchRepository by FakeRepo() {
-            override suspend fun discoverOnServices(type: MediaType, page: Int, services: Set<Int>, excludedGenreIds: Set<String>): Result<PagedResult<MediaSummary>> = if (failing) Result.failure(IllegalStateException("offline")) else Result.success(PagedResult(listOf(movie), page = 1, totalPages = 1))
+            override suspend fun discoverOnServices(type: MediaType, page: Int, services: Set<Int>, excludedGenreIds: Set<String>, fresh: Boolean): Result<PagedResult<MediaSummary>> = if (failing) Result.failure(IllegalStateException("offline")) else Result.success(PagedResult(listOf(movie), page = 1, totalPages = 1))
         }
         val vm = viewModel(repo, tasteItems = listOf(netflix))
         advanceUntilIdle()
@@ -322,7 +323,7 @@ class SearchServicesTest {
         var browsing = false
         val never = CompletableDeferred<Unit>()
         val repo = object : SearchRepository by FakeRepo() {
-            override suspend fun discoverOnServices(type: MediaType, page: Int, services: Set<Int>, excludedGenreIds: Set<String>): Result<PagedResult<MediaSummary>> {
+            override suspend fun discoverOnServices(type: MediaType, page: Int, services: Set<Int>, excludedGenreIds: Set<String>, fresh: Boolean): Result<PagedResult<MediaSummary>> {
                 if (browsing) never.await()
                 return Result.success(PagedResult(listOf(movie), page = page, totalPages = page))
             }
@@ -339,6 +340,124 @@ class SearchServicesTest {
 
         assertEquals(SearchMode.DISCOVER, vm.state.value.mode)
         assertFalse(vm.state.value.loading, "the cancelled browse must not leave the skeleton up")
+    }
+
+    /** A services browse whose first page is still pending, and a query typed then cleared before the debounce ends. */
+    @Test
+    fun clearing_a_typed_query_over_a_pending_services_browse_clears_its_loading() = runTest {
+        var browsing = false
+        val never = CompletableDeferred<Unit>()
+        val repo = object : SearchRepository by FakeRepo() {
+            override suspend fun discoverOnServices(type: MediaType, page: Int, services: Set<Int>, excludedGenreIds: Set<String>, fresh: Boolean): Result<PagedResult<MediaSummary>> {
+                if (browsing) never.await()
+                return Result.success(PagedResult(listOf(movie), page = page, totalPages = page))
+            }
+        }
+        val vm = viewModel(repo, tasteItems = listOf(netflix))
+        advanceUntilIdle()
+        browsing = true
+        vm.selectServices(MediaType.MOVIE)
+        advanceUntilIdle()
+        assertTrue(vm.state.value.loading, "the browse's first page is pending")
+
+        vm.onQueryChange("dune")
+        advanceTimeBy(100)
+        vm.onQueryChange("")
+        advanceUntilIdle()
+
+        assertEquals(SearchMode.DISCOVER, vm.state.value.mode)
+        assertFalse(vm.state.value.loading, "clearing the query returns to Discover without the browse's skeleton")
+    }
+
+    /** A genre browse whose first page is still pending, and a query typed then cleared before the debounce ends. */
+    @Test
+    fun clearing_a_typed_query_over_a_pending_genre_browse_clears_its_loading() = runTest {
+        var browsing = false
+        val never = CompletableDeferred<Unit>()
+        val repo = FakeRepo(discoverGate = { _, genreId -> if (browsing && genreId != null) never.await() })
+        val vm = viewModel(repo, tasteItems = emptyList())
+        advanceUntilIdle()
+        browsing = true
+        vm.selectGenre(action, MediaType.MOVIE)
+        advanceUntilIdle()
+        assertTrue(vm.state.value.loading, "the genre's first page is pending")
+
+        vm.onQueryChange("dune")
+        advanceTimeBy(100)
+        vm.onQueryChange("")
+        advanceUntilIdle()
+
+        assertEquals(SearchMode.DISCOVER, vm.state.value.mode)
+        assertFalse(vm.state.value.loading, "clearing the query returns to Discover without the genre's skeleton")
+        assertTrue(vm.state.value.genreResults.isEmpty(), "the genre's titles do not outlive the browse")
+    }
+
+    /** A typed search that has already run (its first page pending), then cleared: the same skeleton must not stay up. */
+    @Test
+    fun clearing_a_query_whose_first_search_page_is_pending_clears_its_loading() = runTest {
+        val never = CompletableDeferred<Unit>()
+        val repo = FakeRepo(searchResult = { _ ->
+            never.await()
+            Result.success(PagedResult(emptyList(), 1, 1))
+        })
+        val vm = viewModel(repo, tasteItems = emptyList())
+        advanceUntilIdle()
+        vm.onQueryChange("dune")
+        advanceTimeBy(400)
+        advanceUntilIdle()
+        assertTrue(vm.state.value.loading, "the search's first page is pending")
+
+        vm.onQueryChange("")
+        advanceUntilIdle()
+
+        assertEquals(SearchMode.DISCOVER, vm.state.value.mode)
+        assertFalse(vm.state.value.loading, "clearing the query cancels the search and must not leave its skeleton up")
+    }
+
+    /** Discover's first load is still pending when the person types; clearing the query starts it again. */
+    @Test
+    fun a_cold_discover_load_cancelled_by_typing_loads_again_when_the_query_clears() = runTest {
+        var discoverCalls = 0
+        val never = CompletableDeferred<Unit>()
+        val repo = FakeRepo(
+            discoverResult = { _, page, _ -> Result.success(PagedResult(listOf(movie), page, page)) },
+            discoverGate = { _, genreId -> if (genreId == null && ++discoverCalls == 1) never.await() },
+        )
+        val vm = viewModel(repo, tasteItems = emptyList())
+        advanceUntilIdle()
+        assertTrue(vm.state.value.loading, "the cold Discover load is pending")
+
+        vm.onQueryChange("dune")
+        advanceTimeBy(100)
+        vm.onQueryChange("")
+        advanceUntilIdle()
+
+        assertFalse(vm.state.value.loading, "the cancelled load must not leave Discover's skeleton up")
+        assertEquals(listOf(movie), vm.state.value.popularMovies, "Discover loads again once the query is cleared")
+    }
+
+    /** An explicit Refresh asks TMDB for a current service shelf; the first load and a muting change stay cached. */
+    @Test
+    fun a_refresh_asks_for_a_fresh_service_shelf_and_a_plain_load_does_not() = runTest {
+        val freshFlags = mutableListOf<Boolean>()
+        val repo = object : SearchRepository by FakeRepo() {
+            override suspend fun discoverOnServices(type: MediaType, page: Int, services: Set<Int>, excludedGenreIds: Set<String>, fresh: Boolean): Result<PagedResult<MediaSummary>> {
+                freshFlags += fresh
+                return Result.success(PagedResult(listOf(movie), page = 1, totalPages = 1))
+            }
+        }
+        val vm = viewModel(repo, tasteItems = listOf(netflix))
+        advanceUntilIdle()
+        assertTrue(freshFlags.isNotEmpty(), "the first load fills the shelf")
+        assertTrue(freshFlags.none { it }, "a plain load is served from the cache")
+
+        val beforeRefresh = freshFlags.size
+        vm.refresh()
+        advanceUntilIdle()
+
+        val refreshed = freshFlags.drop(beforeRefresh)
+        assertTrue(refreshed.isNotEmpty(), "Refresh reloads the shelf")
+        assertTrue(refreshed.all { it }, "Refresh bypasses the HTTP cache for the shelf")
     }
 
     /** Services that arrive before the first muting show no chip and start no browse until the muting is known. */

@@ -42,6 +42,7 @@ private class FakeProvider(
     var lastDiscoverGenreId: String? = null
     var lastDiscoverExcluded: Set<String> = emptySet()
     var filteredCalls = 0
+    var lastFilteredFresh: Boolean? = null
     var lastRecommendationsPage: Int? = null
     var lastSimilarPage: Int? = null
 
@@ -61,8 +62,9 @@ private class FakeProvider(
         return PagedResult(discoverResults, page = page, totalPages = page + 1)
     }
 
-    override suspend fun discoverFiltered(type: MediaType, page: Int, filters: DiscoverFilters): PagedResult<MediaSummary> {
+    override suspend fun discoverFiltered(type: MediaType, page: Int, filters: DiscoverFilters, fresh: Boolean): PagedResult<MediaSummary> {
         filteredCalls++
+        lastFilteredFresh = fresh
         return PagedResult(emptyList(), page = page, totalPages = page)
     }
 
@@ -156,6 +158,16 @@ class TmdbSearchRepositoryTest {
         repo(provider).discoverOnServices(MediaType.MOVIE, page = 1, services = setOf(8), excludedGenreIds = emptySet())
 
         assertEquals(1, provider.filteredCalls)
+    }
+
+    @Test
+    fun discover_on_services_passes_a_refresh_through_as_fresh_and_a_plain_browse_as_cached() = runTest {
+        val provider = FakeProvider()
+        repo(provider).discoverOnServices(MediaType.MOVIE, page = 1, services = setOf(8), excludedGenreIds = emptySet())
+        assertEquals(false, provider.lastFilteredFresh)
+
+        repo(provider).discoverOnServices(MediaType.MOVIE, page = 1, services = setOf(8), excludedGenreIds = emptySet(), fresh = true)
+        assertEquals(true, provider.lastFilteredFresh)
     }
 
     @Test

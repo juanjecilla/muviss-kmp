@@ -69,14 +69,19 @@ class DiscoverMediaUseCase(private val repository: SearchRepository) {
     ): Result<PagedResult<MediaSummary>> = repository.discover(type, page, genreId, excludedGenreIds)
         .map { it.copy(items = it.items.withoutShown(shown)) }
 
-    /** "On my services" (#1136): the same browse narrowed to titles on one of [services] (TMDB provider ids). */
+    /**
+     * "On my services" (#1136): the same browse narrowed to titles on one of [services] (TMDB provider ids). [fresh] is an
+     * explicit refresh's request for a current answer, as [SearchRepository.discoverOnServices] takes it.
+     */
+    @Suppress("LongParameterList") // the browse's own inputs (type, page, services, muting, shown ids) plus the refresh flag
     suspend fun onServices(
         type: MediaType,
         page: Int,
         services: Set<Int>,
         excludedGenreIds: Set<String> = emptySet(),
         shown: Set<MediaId> = emptySet(),
-    ): Result<PagedResult<MediaSummary>> = repository.discoverOnServices(type, page, services, excludedGenreIds)
+        fresh: Boolean = false,
+    ): Result<PagedResult<MediaSummary>> = repository.discoverOnServices(type, page, services, excludedGenreIds, fresh)
         .map { it.copy(items = it.items.withoutShown(shown)) }
 }
 
