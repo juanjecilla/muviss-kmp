@@ -191,6 +191,8 @@ internal class LocalChangeLog(private val database: MuvissDatabase) {
             readTriageSnoozePeriod = read.triageSnoozePeriod,
             readTriageSnoozePlacement = read.triageSnoozePlacement,
             readMutedGenresInSearch = read.mutedGenresInSearch,
+            // The region sent is the account's when the account had a copy and this device did not change it (#1304).
+            regionFromAccount = sent.expected != null && (sent.changedMembers and DisplayPreferenceMembers.REGION) == 0L,
         ).await()
     }
 

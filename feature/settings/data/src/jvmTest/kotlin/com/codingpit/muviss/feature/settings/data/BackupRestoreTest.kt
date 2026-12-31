@@ -316,6 +316,7 @@ class BackupRestoreTest {
                 mutedGenresInSearch = false,
                 stampEpochMs = 0L,
                 isDirty = true,
+                regionSupplied = false,
             ).await()
         }
 

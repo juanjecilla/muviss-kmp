@@ -78,6 +78,49 @@ class DisplayPreferencesSeededRegionSyncTest {
         assertFalse(device.regionSeeded(), "the account's region is no longer a seed")
     }
 
+    /** The account vouched for the region, even though it equals the seed: it is the account's now (#1304). */
+    @Test
+    fun `a pulled account region equal to the seed ends the seed`() = runTest {
+        seedAccountRegion("ES", at = 100)
+        val device = device()
+        device.seedRegion("ES")
+
+        device.sync()
+
+        assertEquals("ES", device.settings().region)
+        assertFalse(device.regionSeeded(), "a later legacy file must not replace the account's region")
+    }
+
+    /** The push took the account's region over the seed, and the two are equal: the region is the account's (#1304). */
+    @Test
+    fun `a landed push that took an account region equal to the seed ends the seed`() = runTest {
+        seedAccountRegion("ES", at = 100)
+        val device = device()
+        device.seedRegion("ES")
+        device.setTheme("DARK", at = 200)
+
+        device.sync()
+
+        assertEquals("ES", accountText("region"))
+        assertEquals("DARK", accountText("theme"))
+        assertFalse(device.settings().displayPreferencesDirty)
+        assertFalse(device.regionSeeded(), "the region sent was the account's, not the device's seed")
+    }
+
+    /** With no account copy the seed itself went up, as an older device's untouched US does, and it stays a seed. */
+    @Test
+    fun `a landed push with no account copy keeps the seed a seed`() = runTest {
+        val device = device()
+        device.seedRegion("ES")
+        device.setTheme("DARK", at = 200)
+
+        device.sync()
+
+        assertEquals("DARK", accountText("theme"))
+        assertFalse(device.settings().displayPreferencesDirty)
+        assertTrue(device.regionSeeded())
+    }
+
     @Test
     fun `a region chosen on this device beats an older account region even when it equals the seed`() = runTest {
         seedAccountRegion("FR", at = 100)

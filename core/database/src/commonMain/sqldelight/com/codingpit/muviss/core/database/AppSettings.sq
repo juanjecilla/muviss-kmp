@@ -240,8 +240,9 @@ VALUES (0, 'SYSTEM', '', 'US', 0);
 -- mask's precedent: no migration number was free). The stamp cannot tell it apart, because any other Display
 -- Preference moves it. While the row exists the region is the device's seed, not a choice: the value-derived
 -- member masks leave its bit out, so owner adoption never offers it over the account's region, and a legacy
--- restore fills it as it fills US. Every write that changes the region removes the row (`updateRegionStamped`,
--- `restoreDisplayPreferences`, `markDisplayPreferencesPushed`, `resetDisplayPreferences`). `NewRowSeedingDriver`
+-- restore fills it as it fills US. Every write whose region someone supplied removes the row, whatever the value
+-- (`updateRegionStamped`, `restoreDisplayPreferences` for a pull or a restore that takes the file's
+-- region, `markDisplayPreferencesPushed` for the account's region, `resetDisplayPreferences`). `NewRowSeedingDriver`
 -- runs the same two statements; keep them in step. The flag is written first, and only when no row exists yet.
 ensureRowForRegion {
 INSERT OR REPLACE INTO syncCursor(tableName, seq)
@@ -260,6 +261,8 @@ UPDATE appSettings SET theme = :theme WHERE id = 0;
 updateLanguage:
 UPDATE appSettings SET language = :language WHERE id = 0;
 
+-- Unstamped, so test fixtures only: the app sets the region through `updateRegionStamped`, which also ends a seed's
+-- provenance (#1304).
 updateRegion:
 UPDATE appSettings SET region = :region WHERE id = 0;
 
@@ -716,6 +719,7 @@ SELECT '_displayPreferencesMarkedSinceRead', coalesce((SELECT seq FROM syncCurso
         | (CASE WHEN triageSnoozePeriod <> :triageSnoozePeriod THEN 128 ELSE 0 END)
         | (CASE WHEN triageSnoozePlacement <> :triageSnoozePlacement THEN 256 ELSE 0 END)
         | (CASE WHEN mutedGenresInSearch <> :mutedGenresInSearch THEN 512 ELSE 0 END)
+        | (CASE WHEN :regionSupplied THEN 4 ELSE 0 END)
           ELSE 0 END)
 FROM appSettings WHERE id = 0;
 INSERT OR REPLACE INTO syncCursor(tableName, seq)
@@ -740,11 +744,15 @@ SELECT '_displayPreferencesDirtyMembers', CASE WHEN :isDirty THEN (CASE WHEN dis
         | (CASE WHEN triageSnoozePeriod <> :triageSnoozePeriod THEN 128 ELSE 0 END)
         | (CASE WHEN triageSnoozePlacement <> :triageSnoozePlacement THEN 256 ELSE 0 END)
         | (CASE WHEN mutedGenresInSearch <> :mutedGenresInSearch THEN 512 ELSE 0 END)
+        | (CASE WHEN :regionSupplied THEN 4 ELSE 0 END)
         ELSE 0 END
 FROM appSettings WHERE id = 0;
--- A region this write changes is the account's or the backup's, no longer the device's seed (#1304). One it keeps
--- (a legacy restore that left the seed in place) stays a seed.
-DELETE FROM syncCursor WHERE tableName = '_regionSeeded' AND EXISTS (SELECT 1 FROM appSettings WHERE id = 0 AND region <> :region);
+-- A region the account or a backup supplied is no longer the device's seed, even when it equals the seed (#1304):
+-- someone has now vouched for it. `:regionSupplied` says the write's region is theirs (a pull, a winning stamped
+-- restore, a legacy restore that took the file's region), and a dirty one marks the region changed even when its
+-- value did not move, because the derived mask leaves a seeded region out. One a legacy restore merely kept stays a
+-- seed; a region this write changes is never one.
+DELETE FROM syncCursor WHERE tableName = '_regionSeeded' AND (:regionSupplied OR EXISTS (SELECT 1 FROM appSettings WHERE id = 0 AND region <> :region));
 UPDATE appSettings
 SET theme = :theme,
     language = :language,
@@ -871,8 +879,11 @@ WHERE id = 0
   AND triageSnoozePeriod = :readTriageSnoozePeriod
   AND triageSnoozePlacement = :readTriageSnoozePlacement
   AND mutedGenresInSearch = :readMutedGenresInSearch;
--- The account's region, taken over the seed, is no longer the device's seed (#1304).
-DELETE FROM syncCursor WHERE tableName = '_regionSeeded' AND EXISTS (SELECT 1 FROM appSettings WHERE id = 0 AND region = :region AND region <> :readRegion);
+-- The account's region, taken over the seed, is no longer the device's seed (#1304), even when it equals the seed:
+-- `:regionFromAccount` says the account had a copy and the region was not this device's change, so the value sent is
+-- the account's. Only once the acknowledgement above applied (the row is clean with what was sent). With no account
+-- copy the seed itself went up, as an older device's untouched US does, and stays a seed.
+DELETE FROM syncCursor WHERE tableName = '_regionSeeded' AND :regionFromAccount AND EXISTS (SELECT 1 FROM appSettings WHERE id = 0 AND displayPreferencesDirty = 0 AND displayPreferencesUpdatedAtEpochMs = :pushedAtEpochMs AND region = :region);
 }
 
 -- Which members were marked since the engine read the dirty group for a push (#801): every write that marks a member

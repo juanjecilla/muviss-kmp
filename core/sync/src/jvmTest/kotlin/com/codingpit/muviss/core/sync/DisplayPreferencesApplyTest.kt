@@ -163,6 +163,7 @@ class DisplayPreferencesApplyTest {
                 mutedGenresInSearch = DisplayPreferenceDefaults.MUTED_GENRES_IN_SEARCH,
                 stampEpochMs = 1_000L,
                 isDirty = true,
+                regionSupplied = false,
             ).await()
             Result.success(true)
         }
@@ -216,6 +217,7 @@ class DisplayPreferencesApplyTest {
                 mutedGenresInSearch = DisplayPreferenceDefaults.MUTED_GENRES_IN_SEARCH,
                 stampEpochMs = stamp,
                 isDirty = true,
+                regionSupplied = false,
             ).await()
             Result.success(true)
         }
@@ -394,6 +396,7 @@ class DisplayPreferencesApplyTest {
             mutedGenresInSearch = DisplayPreferenceDefaults.MUTED_GENRES_IN_SEARCH,
             stampEpochMs = stamp,
             isDirty = true,
+            regionSupplied = false,
         ).await()
     }
 

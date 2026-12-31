@@ -375,6 +375,10 @@ internal class RemoteApplier(private val database: MuvissDatabase, private val c
      *   to every later cycle, and a retry after an interruption would push it over a newer one (#801).
      *
      * A value this build does not know is applied as its default, never stored (see [toGroup]).
+     *
+     * The account's region ends a seeded region's provenance even when it equals the seed (#1304), except when the
+     * copy is this device's own group coming back (clean, same stamp): a push made with no account copy sent the seed
+     * itself, and its echo vouches for nothing.
      */
     private suspend fun applyDisplayPreferences(change: DisplayPreferencesChange) {
         val queries = database.appSettingsQueries
@@ -383,7 +387,8 @@ internal class RemoteApplier(private val database: MuvissDatabase, private val c
         // The stamp of unsent edits: null when the group is clean, never stamped, or stamped 0 (a backfill).
         val unsentStamp = local.displayPreferencesUpdatedAtEpochMs?.takeIf { local.displayPreferencesDirty && it != 0L }
         if (unsentStamp == null || change.updatedAtEpochMs > unsentStamp) {
-            writeDisplayPreferences(change.toGroup(), stamp = change.updatedAtEpochMs, isDirty = false)
+            val echo = !local.displayPreferencesDirty && local.displayPreferencesUpdatedAtEpochMs == change.updatedAtEpochMs
+            writeDisplayPreferences(change.toGroup(), stamp = change.updatedAtEpochMs, isDirty = false, regionSupplied = !echo)
         }
     }
 
@@ -424,7 +429,7 @@ internal class RemoteApplier(private val database: MuvissDatabase, private val c
         )
     }
 
-    private suspend fun writeDisplayPreferences(group: DisplayPreferencesGroup, stamp: Long, isDirty: Boolean) {
+    private suspend fun writeDisplayPreferences(group: DisplayPreferencesGroup, stamp: Long, isDirty: Boolean, regionSupplied: Boolean) {
         database.appSettingsQueries.restoreDisplayPreferences(
             theme = group.theme,
             language = group.language,
@@ -438,6 +443,7 @@ internal class RemoteApplier(private val database: MuvissDatabase, private val c
             mutedGenresInSearch = group.mutedGenresInSearch,
             stampEpochMs = stamp,
             isDirty = isDirty,
+            regionSupplied = regionSupplied,
         ).await()
     }
 

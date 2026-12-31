@@ -59,6 +59,7 @@ class DisplayPreferencesRestoreSyncTest {
             mutedGenresInSearch = now.mutedGenresInSearch,
             stampEpochMs = at,
             isDirty = true,
+            regionSupplied = false,
         ).await()
         database.appSettingsQueries.markEveryDisplayPreferencesMember().await()
     }
