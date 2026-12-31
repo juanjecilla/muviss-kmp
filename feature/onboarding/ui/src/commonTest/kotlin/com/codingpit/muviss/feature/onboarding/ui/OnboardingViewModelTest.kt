@@ -66,6 +66,83 @@ class OnboardingViewModelTest {
     }
 
     @Test
+    fun more_services_offers_TMDB_s_catalogue_minus_what_the_page_already_shows() {
+        val vm = viewModel()
+        taste.catalogue = listOf(TasteChoices.services.first(), TasteItem(TasteKind.SERVICE, "2", "Apple TV Store"))
+
+        vm.onMoreServices()
+
+        assertTrue(vm.state.value.moreServicesOpen)
+        assertEquals(listOf("2"), vm.state.value.moreServices.map { it.value })
+    }
+
+    @Test
+    fun more_services_follows_likes_and_unlikes_after_the_catalogue_has_loaded() {
+        val vm = viewModel()
+        val appleTv = TasteItem(TasteKind.SERVICE, "2", "Apple TV Store")
+        taste.catalogue = listOf(TasteChoices.services.first(), appleTv)
+        vm.onMoreServices()
+        assertEquals(listOf("2"), vm.state.value.moreServices.map { it.value })
+
+        // Liking it moves it to the saved chips: it must leave the additional list, not appear in both.
+        taste.liked.value = listOf(appleTv)
+        assertEquals(listOf("2"), vm.state.value.savedServices.map { it.value })
+        assertTrue(vm.state.value.moreServices.isEmpty())
+
+        // Unliking it returns it to the additional list.
+        taste.liked.value = emptyList()
+        assertTrue(vm.state.value.savedServices.isEmpty())
+        assertEquals(listOf("2"), vm.state.value.moreServices.map { it.value })
+    }
+
+    @Test
+    fun more_services_asks_the_device_region_and_leaves_out_both_the_curated_and_the_saved_match_by_service() {
+        settings.serviceRegion = "ES"
+        val vm = viewModel()
+        // Curated ES Amazon is 119 and the catalogue lists it as 9; Paramount+ saved as 531 is listed as 2303.
+        taste.liked.value = listOf(TasteItem(TasteKind.SERVICE, "531", "Paramount+"))
+        taste.catalogue = listOf(
+            TasteItem(TasteKind.SERVICE, "119", "Amazon Prime Video"),
+            TasteItem(TasteKind.SERVICE, "9", "Amazon Prime Video"),
+            TasteItem(TasteKind.SERVICE, "531", "Paramount+"),
+            TasteItem(TasteKind.SERVICE, "2303", "Paramount+"),
+        )
+        vm.onMoreServices()
+
+        assertEquals("ES", taste.requestedRegion)
+        assertTrue(vm.state.value.moreServices.isEmpty(), "both matches are already on the page: ${vm.state.value.moreServices}")
+    }
+
+    @Test
+    fun a_service_already_saved_before_the_catalogue_loads_is_not_offered_twice() {
+        val appleTv = TasteItem(TasteKind.SERVICE, "2", "Apple TV Store")
+        taste.liked.value = listOf(appleTv)
+        val vm = viewModel()
+        taste.catalogue = listOf(appleTv)
+        vm.onMoreServices()
+        assertTrue(vm.state.value.moreServices.isEmpty())
+
+        taste.liked.value = emptyList()
+        assertEquals(listOf("2"), vm.state.value.moreServices.map { it.value })
+    }
+
+    @Test
+    fun an_empty_catalogue_keeps_more_services_available_for_a_retry() {
+        val vm = viewModel()
+        taste.catalogue = emptyList()
+        vm.onMoreServices()
+        assertFalse(vm.state.value.moreServicesOpen)
+        assertTrue(vm.state.value.moreServicesUnavailable)
+
+        // The second ask finds the catalogue (connectivity came back): the list opens and the notice goes.
+        taste.catalogue = listOf(TasteItem(TasteKind.SERVICE, "2", "Apple TV Store"))
+        vm.onMoreServices()
+        assertTrue(vm.state.value.moreServicesOpen)
+        assertFalse(vm.state.value.moreServicesUnavailable)
+        assertEquals(listOf("2"), vm.state.value.moreServices.map { it.value })
+    }
+
+    @Test
     fun the_taste_page_offers_the_services_of_the_device_region_not_the_US_list() {
         settings.serviceRegion = "ES"
         val ids = viewModel().state.value.services.map { it.value }

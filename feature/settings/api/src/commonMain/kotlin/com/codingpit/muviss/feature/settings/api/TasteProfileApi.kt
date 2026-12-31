@@ -165,4 +165,11 @@ interface TasteProfileApi {
      * always succeeds.
      */
     suspend fun setLiked(item: TasteItem, liked: Boolean): Boolean
+
+    /**
+     * TMDB's full live service catalogue for [region] (#1286), storefronts included, for the "More services" action.
+     * Empty when offline or TMDB lists nothing: the curated list is always offered first. The default is empty for
+     * fakes; the app's implementation overrides it.
+     */
+    suspend fun catalogueServices(region: String): List<TasteItem> = emptyList()
 }
