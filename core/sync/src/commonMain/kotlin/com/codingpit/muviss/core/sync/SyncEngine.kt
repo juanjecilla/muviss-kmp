@@ -492,9 +492,15 @@ class SyncEngine(
             return DisplayPreferencesPlan.DEFERRED
         }
         val payload = applier.planDisplayPreferencesPush(read, dirty.changedMembers, remote) ?: return DisplayPreferencesPlan.NOTHING
-        // An account copy at the read's own stamp is this device's earlier push whose acknowledgement was lost: its
-        // region is this device's, not the account's (#1304).
-        val accountCopy = remote?.takeIf { it.updatedAtEpochMs != read.updatedAtEpochMs } != null
+        // The account's copy is this device's own upload of its seed when it holds that region at the stamp of a push
+        // that sent the seed (recorded before the send, so a lost acknowledgement counts) or at the read's own stamp.
+        // Its region is then this device's seed, not the account's: a theme edit since then does not turn it into a
+        // choice, and an independent copy at an equal stamp but another region is still the account's (#1304).
+        val copy = remote
+        val ownSeedUpload = copy != null &&
+            copy.region == read.region &&
+            (copy.updatedAtEpochMs == read.updatedAtEpochMs || copy.updatedAtEpochMs == dirty.seedUploadedAtEpochMs)
+        val accountCopy = copy != null && !ownSeedUpload
         val push = DisplayPreferencesPush(read = read, changedMembers = dirty.changedMembers, payload = payload, expected = expected, mergedWithAccountCopy = accountCopy)
         return DisplayPreferencesPlan(push = push, deferred = false)
     }

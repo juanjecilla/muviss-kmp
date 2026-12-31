@@ -624,11 +624,24 @@ seed in place keeps it: a legacy restore of `US` or a losing stamped one, a
 change to another preference, a pull of this device's own group coming back,
 a push made when the account had no copy, which sends the seed itself as an
 older device sends its untouched `US`, and a push merged with the account's
-copy of this device's own earlier push (an acknowledgement lost to a timeout). While it exists, every value-derived mask leaves the region bit out, so
+copy of this device's own earlier upload of the seed. That copy is recognised
+by the row's `seq`: the group stamp of the last push that sent the seed,
+recorded just before the send so an acknowledgement lost to a timeout still
+counts, and `1` before any did. An account copy holding the seed at that stamp,
+or at the stamp being sent, is this device's own; a theme edit since then
+does not turn the seed into a choice, and a copy at an equal stamp holding
+another region is the account's. One limit is accepted, because the wire
+carries no provenance: once another device has pulled the uploaded seed and
+pushed the group again, its copy has a stamp this device never sent, and its
+region is the account's (as an older device's untouched `US` is). While the
+row exists, every value-derived mask leaves the region bit out, so
 owner adoption never offers the seed over the account's region, and a legacy
 restore fills the region as it fills `US`. The group stamp cannot carry this:
-any other preference moves it. `resetCursors` keeps the row; Delete all data
-removes it and the re-seeded row writes it again.
+any other preference moves it. `resetCursors` keeps the row, `seq` included;
+Delete all data removes it and the re-seeded row writes it again.
+`RegionSeedProvenanceGridTest` (`:core:sync`) pins the whole grid of events:
+uploads, theme-only edits after one, lost acknowledgements, account copies
+older, equal and newer, resync everything and an account change either way.
 
 One cost is accepted: an unsent edit to one member is replaced by an account
 group that is newer than it, because the group is one row with one stamp.

@@ -136,6 +136,10 @@ internal class LocalChangeLog(private val database: MuvissDatabase) {
      * account's copy had moved: nothing was written, and the group stays dirty for the next cycle's read.
      */
     suspend fun pushDisplayPreferences(sent: DisplayPreferencesPush, push: suspend (DisplayPreferencesPush) -> Result<Boolean>): Boolean {
+        // Before the send: an upload of the seed stays this device's even when its acknowledgement is lost (#1304).
+        if (!sent.regionFromAccount) {
+            database.appSettingsQueries.recordRegionSeedUpload(pushedAtEpochMs = sent.read.updatedAtEpochMs, region = sent.payload.region)
+        }
         if (!push(sent).getOrThrow()) return false
         database.transaction {
             markDisplayPreferencesPushed(sent)
@@ -155,7 +159,11 @@ internal class LocalChangeLog(private val database: MuvissDatabase) {
         // `retireAcknowledgedDisplayPreferencesMembers`).
         database.appSettingsQueries.resetDisplayPreferencesMarkedSinceRead()
         return database.appSettingsQueries.selectDisplayPreferencesIfDirty().awaitAsOneOrNull()?.let { row ->
-            DirtyDisplayPreferences(row.toDisplayPreferencesChange(), changedMembers = row.dirtyMembers)
+            DirtyDisplayPreferences(
+                row.toDisplayPreferencesChange(),
+                changedMembers = row.dirtyMembers,
+                seedUploadedAtEpochMs = database.appSettingsQueries.selectRegionSeedUploadedAt().awaitAsOneOrNull(),
+            )
         }
     }
 
@@ -191,8 +199,7 @@ internal class LocalChangeLog(private val database: MuvissDatabase) {
             readTriageSnoozePeriod = read.triageSnoozePeriod,
             readTriageSnoozePlacement = read.triageSnoozePlacement,
             readMutedGenresInSearch = read.mutedGenresInSearch,
-            // The region sent is the account's when another device's copy supplied it and this device did not change it (#1304).
-            regionFromAccount = sent.mergedWithAccountCopy && (sent.changedMembers and DisplayPreferenceMembers.REGION) == 0L,
+            regionFromAccount = sent.regionFromAccount,
         ).await()
     }
 
@@ -300,15 +307,23 @@ internal data class DisplayPreferencesPush(
     val changedMembers: Long,
     val payload: DisplayPreferencesChange,
     val expected: SyncCursor?,
-    /** The payload was merged with another device's copy, not this device's own earlier push coming back (#1304). */
+    /** The payload was merged with an account copy whose region is not this device's own uploaded seed (#1304). */
     val mergedWithAccountCopy: Boolean = false,
-)
+) {
+    /** The region sent is the account's: an account copy supplied it and this device did not change it (#1304). */
+    val regionFromAccount: Boolean get() = mergedWithAccountCopy && (changedMembers and DisplayPreferenceMembers.REGION) == 0L
+}
 
 /**
  * The dirty group as this device holds it, and which of its members this device changed since the account last
  * saw it ([DisplayPreferenceMembers] bits, `selectDisplayPreferencesDirtyMembers`): read in one statement.
  */
-internal data class DirtyDisplayPreferences(val group: DisplayPreferencesChange, val changedMembers: Long)
+internal data class DirtyDisplayPreferences(
+    val group: DisplayPreferencesChange,
+    val changedMembers: Long,
+    /** The group stamp of this device's last push that sent its seeded region, or null (`selectRegionSeedUploadedAt`, #1304). */
+    val seedUploadedAtEpochMs: Long? = null,
+)
 
 internal fun MutedGenreRow.toChange() = MutedGenreChange(
     mediaType = mediaType,
