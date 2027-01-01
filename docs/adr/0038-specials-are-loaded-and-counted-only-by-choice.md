@@ -27,5 +27,5 @@ The consequence is that `raiseAiredToSeen` (run after a sync pull or restore) an
 
 - The Detail primary action reads "Caught up" with an unseen aired special while the setting is off. "Special unseen" (#797) appears only with it on, where the show really is Watching. The Specials header says how many aired specials are still unseen, in both states.
 - The setting is not in the Display Preferences group (ADR 0036) and is not synced or exported. It may join that group later if people expect it to follow them; that would be a new decision and a backup-format change.
-- A title whose only unseen aired episodes are specials is left out of Watch Next when the setting is on, as #797 does today; #842 (a row for that state) stays held.
+- A title whose only unseen aired episodes are specials stays in Watch Next when the setting is on, in a "specials left" row state with no tick, which opens Detail (#842; this replaces the earlier "left out" behaviour of #797). Its next episode stays null, so no surface prompts for a special.
 - Triage's caught-up verdict does not tick aired specials, so with the setting on it can leave a show Watching with a special unseen. This is accepted for now and tracked as a follow-up.

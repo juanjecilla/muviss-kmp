@@ -8,7 +8,9 @@
 # scripts/gradle/hand-verified-pins.txt records the Kotlin version and the tool versions the
 # hand-verified checksums were checked against, so a Kotlin bump fails this check until the pins
 # name the new Kotlin version. It compares version strings only: it cannot tell whether anyone
-# re-verified the defaults, nor that a pinned version has entries for the hosts outside CI.
+# re-verified the defaults. It does check that every pinned Binaryen and Node version has an entry for
+# the two hosts no regeneration leg covers (CROSS_HOST, #1401): an entry of any origin, since the Intel
+# macOS leg writes its own x86_64 one (#1157).
 #
 #   python3 -I scripts/gradle/check-hand-verified.py gradle/verification-metadata.xml gradle/libs.versions.toml
 #       fails if the pins name another Kotlin version, or a hand-verified checksum is for a version
@@ -40,6 +42,13 @@ def without_comment(line):
             return line[:i].strip()
     return line.strip()
 
+
+# The archives a pinned tool version needs on the two hosts no regeneration leg resolves (#1401): macOS
+# x86_64 and Linux aarch64. Binaryen is named by its own asset names; Node by the nodejs.org tarballs.
+CROSS_HOST = {
+    "com.github.webassembly:binaryen": ("binaryen-{v}-x86_64-macos.tar.gz", "binaryen-{v}-aarch64-linux.tar.gz"),
+    "org.nodejs:node": ("node-{v}-darwin-x64.tar.gz", "node-{v}-linux-arm64.tar.gz"),
+}
 
 TABLE = re.compile(r"\[\s*([^\[\]]+?)\s*\]")
 KOTLIN_KEY = re.compile(r"""(?:kotlin|"kotlin"|'kotlin')\s*=\s*(.*)""")
@@ -177,6 +186,25 @@ def hand_verified_stale(root, tools):
     return stale
 
 
+def missing_cross_host(root, tools):
+    """(name, version, artifact) for each pinned tool version with no checksum for a host outside CI."""
+    present = set()
+    for components in (c for c in root.children if c.tag == "components"):
+        for component in components.children:
+            key = f"{component.attrs.get('group')}:{component.attrs.get('name')}"
+            for artifact in component.children:
+                if any(child.tag == "sha256" for child in artifact.children):
+                    present.add((key, component.attrs.get("version"), artifact.attrs.get("name")))
+    missing = []
+    for key, templates in CROSS_HOST.items():
+        for version in sorted(tools.get(key, ())):
+            for template in templates:
+                artifact = template.format(v=version)
+                if (key, version, artifact) not in present:
+                    missing.append((key, version, artifact))
+    return missing
+
+
 def removed(element, gone):
     """True when the element goes: it is a stale checksum, or a component/artifact left with nothing."""
     if id(element) in gone:
@@ -282,12 +310,39 @@ def check(metadata_path, toml_path, prune=False, pins_path=PINS):
         for *_, description in stale:
             problems.append(f"hand-verified checksum for a version the pins do not list: {description}")
 
+    for key, version, artifact in missing_cross_host(root, tools):
+        problems.append(
+            f"no checksum for {artifact}, which pinned {key} {version} needs on a host outside CI; "
+            "see docs/RELEASING.md (Dependency verification)"
+        )
+
     for problem in problems:
         print(f"::error::{problem}")
     return 1 if problems else 0
 
 
+def versions_of(tool, path=None):
+    """The versions the pins file lists for `tool` (`group:name`), sorted. Same reader as `check`, so a
+    `#note` or a CRLF line reads the same way for update-verification.sh as for this check. `PINS` is
+    resolved at call time, not bound as a default, so a redirected PINS reaches this reader too."""
+    _, tools = read_pins(PINS if path is None else path)
+    return sorted(tools.get(tool, ()))
+
+
 def main(argv):
+    if argv[:1] == ["--versions"]:
+        # Prints one version per line for update-verification.sh. Errors go to stderr so the caller's
+        # command substitution captures only the versions.
+        if len(argv) != 2:
+            sys.exit("usage: check-hand-verified.py --versions <group:name>")
+        try:
+            versions = versions_of(argv[1])
+        except ValueError as error:
+            print(f"::error::{error}", file=sys.stderr)
+            return 1
+        for version in versions:
+            print(version)
+        return 0
     prune = "--prune" in argv
     args = [a for a in argv if a != "--prune"]
     if len(args) != 2:

@@ -52,6 +52,13 @@
 -dontwarn org.openjsse.**
 -dontwarn org.bouncycastle.**
 
+# kotlinx-datetime 0.9.0's JvmTimeZone.toString() references java.time.zone.ZoneRulesProvider,
+# which the Android bootclasspath does not provide (java.time arrived on API 26; minSdk is 24).
+# kotlinx-datetime's own consumer rules only cover its kotlinx.serialization references, so R8
+# fails the release build on this one class. R8 reports it only as referenced from
+# JvmTimeZone.toString(), so the risk is limited to that call on API 24-25 devices.
+-dontwarn java.time.zone.ZoneRulesProvider
+
 # ---------------------------------------------------------------------------
 # SQLDelight (Android driver)
 # ---------------------------------------------------------------------------

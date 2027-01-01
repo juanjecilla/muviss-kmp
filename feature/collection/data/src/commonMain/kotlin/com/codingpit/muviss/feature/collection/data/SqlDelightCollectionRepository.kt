@@ -77,7 +77,7 @@ class SqlDelightCollectionRepository(
             .mapToList(dispatchers.io)
     }
 
-    override fun observeEntry(mediaId: MediaId): Flow<CollectionEntry?> = localDays().flatMapLatest { today ->
+    override fun observeEntry(mediaId: MediaId): Flow<CollectionEntry?> = localDays().distinctUntilChanged().flatMapLatest { today ->
         queries.selectByIdWithSeen(today, mediaId.toString(), ::visibleEntryOf)
             .asFlow()
             .mapToOneOrNull(dispatchers.io)
@@ -88,12 +88,10 @@ class SqlDelightCollectionRepository(
      * The local epoch day now, then again after each timer wake. The timer is scheduled for the next local midnight, but
      * a wake can arrive without the day having moved, so this flow emits repeated days. It does not filter them itself.
      *
-     * `observeAll()` applies `distinctUntilChanged` to this stream before its `flatMapLatest`. A repeated same-day
-     * emission therefore does not start a new query subscription. Table changes still re-run the active query any number
-     * of times per day. Without the filter, a restart on every same-day emission would keep the first list from ever
-     * arriving under a test's virtual clock, where the sleep to midnight returns at once (#1130).
-     *
-     * `observeEntry()` has no such filter. Every emission, including a same-day wake, starts a new query subscription.
+     * `observeAll()` and `observeEntry()` both apply `distinctUntilChanged` to this stream before their `flatMapLatest`.
+     * A repeated same-day emission therefore does not start a new query subscription. Table changes still re-run the
+     * active query any number of times per day. Without the filter, a restart on every same-day emission would keep the
+     * first result from ever arriving under a test's virtual clock, where the sleep to midnight returns at once (#1130).
      */
     private fun localDays(): Flow<Long> = flow {
         while (true) {
@@ -134,6 +132,7 @@ class SqlDelightCollectionRepository(
             airedEpisodes = maxOf(counts.aired, ticked),
             favorite = existing?.favorite ?: false,
             genres = details.genres.joinToString(","),
+            genreIds = details.summary.genreIds.joinToString(","),
             runtimeMinutes = details.estimatedRuntimeMinutes()?.toLong(),
             // A re-add of a removed title is a new add, so it gets a new stamp. Triage's undo compares this
             // stamp to decide whether the entry is still the one a verdict created (#902), so keeping the old
@@ -176,6 +175,7 @@ class SqlDelightCollectionRepository(
             totalEpisodes = counts.total,
             airedEpisodes = counts.aired,
             genres = details.genres.joinToString(","),
+            genreIds = details.summary.genreIds.joinToString(","),
             runtimeMinutes = details.estimatedRuntimeMinutes()?.toLong(),
             mediaId = id,
         )
@@ -325,6 +325,7 @@ class SqlDelightCollectionRepository(
         note: String?,
         revisitWillingness: Boolean?,
         coWatchPinned: Boolean,
+        genreIds: String,
         seenCount: Long,
         specialsSeen: Long,
         specialsAired: Long,
@@ -336,7 +337,7 @@ class SqlDelightCollectionRepository(
             entryOf(
                 mediaId, mediaType, title, posterUrl, releaseYear, productionStatus, totalEpisodes, airedEpisodes,
                 favorite, genres, runtimeMinutes, addedAtEpochMs, updatedAtEpochMs, isDirty, deleted,
-                notificationsMuted, rating, note, revisitWillingness, coWatchPinned, seenCount,
+                notificationsMuted, rating, note, revisitWillingness, coWatchPinned, genreIds, seenCount,
                 specialsSeen, specialsAired, countSpecials,
             )
         },
@@ -364,6 +365,7 @@ class SqlDelightCollectionRepository(
         note: String?,
         revisitWillingness: Boolean?,
         coWatchPinned: Boolean,
+        genreIds: String,
         seenCount: Long,
         specialsSeen: Long,
         specialsAired: Long,
@@ -386,6 +388,7 @@ class SqlDelightCollectionRepository(
         specialsAired = specialsAired.toInt(),
         countSpecials = countSpecials != 0L,
         genres = genres.toGenreList(),
+        genreIds = genreIds.toGenreList(),
         runtimeMinutes = runtimeMinutes?.toInt(),
         notificationsMuted = notificationsMuted,
         rating = rating?.toInt(),
@@ -395,6 +398,7 @@ class SqlDelightCollectionRepository(
     )
 }
 
+/** Both the names and the ids are stored comma-joined; neither can contain a comma. */
 private fun String.toGenreList(): List<String> = if (isBlank()) emptyList() else split(",")
 
 /**

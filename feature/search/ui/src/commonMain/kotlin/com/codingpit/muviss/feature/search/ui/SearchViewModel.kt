@@ -15,17 +15,24 @@ import com.codingpit.muviss.feature.collection.api.CollectionSummary
 import com.codingpit.muviss.feature.collection.api.ForYouSeeding
 import com.codingpit.muviss.feature.search.domain.DiscoverFeed
 import com.codingpit.muviss.feature.search.domain.DiscoverMediaUseCase
+import com.codingpit.muviss.feature.search.domain.DiscoverRun
 import com.codingpit.muviss.feature.search.domain.DiscoverSnapshot
 import com.codingpit.muviss.feature.search.domain.ForYouAnswer
 import com.codingpit.muviss.feature.search.domain.GenresUseCase
 import com.codingpit.muviss.feature.search.domain.RecommendationsUseCase
 import com.codingpit.muviss.feature.search.domain.SearchMediaUseCase
+import com.codingpit.muviss.feature.search.domain.TasteForYou
 import com.codingpit.muviss.feature.search.ui.generated.resources.Res
 import com.codingpit.muviss.feature.search.ui.generated.resources.error_generic
 import com.codingpit.muviss.feature.settings.api.GenreMuting
 import com.codingpit.muviss.feature.settings.api.SettingsApi
+import com.codingpit.muviss.feature.settings.api.TasteChoices
+import com.codingpit.muviss.feature.settings.api.TasteItem
+import com.codingpit.muviss.feature.settings.api.TasteKind
+import com.codingpit.muviss.feature.settings.api.TasteProfileApi
 import com.codingpit.muviss.feature.triage.api.TriageApi
 import com.codingpit.muviss.models.Genre
+import com.codingpit.muviss.models.GenreKey
 import com.codingpit.muviss.models.MediaId
 import com.codingpit.muviss.models.MediaSummary
 import com.codingpit.muviss.models.MediaType
@@ -58,6 +65,9 @@ enum class SearchMode {
 
     /** Non-blank query: a paged grid of search results. */
     SEARCH_RESULTS,
+
+    /** Blank query, "On my services" tapped for one type: a paged grid of that type on the person's services (#1136). */
+    SERVICE_BROWSE,
 }
 
 data class SearchUiState(
@@ -77,6 +87,10 @@ data class SearchUiState(
     val popularTv: List<MediaSummary> = emptyList(),
     /** "For you" section (EPIC 16), seeded from library favorites/top-rated titles; empty hides the section (see [ForYouSeeding]). */
     val forYou: List<MediaSummary> = emptyList(),
+    /** "On my services" shelf (#1136): titles on the person's services, movies then shows. Empty hides it. */
+    val serviceShelf: List<MediaSummary> = emptyList(),
+    /** The person has at least one service in the Taste Profile, so the "On my services" chip and shelf are offered. */
+    val servicesAvailable: Boolean = false,
     // GENRE_BROWSE
     val selectedGenre: Genre? = null,
     val selectedGenreType: MediaType? = null,
@@ -93,7 +107,7 @@ data class SearchUiState(
     val forYouLoading: Boolean = false,
     /** A Discover load is in flight: the first one (skeleton) or a refresh. Counted by [SearchViewModel] (#965). */
     val discoverBusy: Boolean = false,
-    /** A For you request is in flight, forced or not. Its own flag: the stored copy clears [forYouLoading] first (#965). */
+    /** A For you request is in flight, forced or not. Its own flag: a settled stored copy clears [forYouLoading] first (#965). */
     val forYouRequesting: Boolean = false,
     /** The skeleton's sweep runs (the in-app animations switch, #394). False draws a flat fill. */
     val animateSkeleton: Boolean = true,
@@ -103,9 +117,26 @@ data class SearchUiState(
      * The screen says so, with a retry, instead of passing an old copy off as current.
      */
     val discoverSaved: Boolean = false,
+    /**
+     * A page of the open browse has answered since its results were last cleared. Without it, an empty [genreResults]
+     * could be an answer or a first page that never arrived (cancelled offline, or invalidated), and only an answer may
+     * say that nothing is there.
+     */
+    val browseAnswered: Boolean = false,
+    /** The device has a network, as the connectivity monitor last said. Starts false, like the ViewModel's own mark. */
+    val online: Boolean = false,
 ) {
     val canLoadMoreResults: Boolean get() = resultsPage < resultsTotalPages
     val canLoadMoreGenreResults: Boolean get() = genrePage < genreTotalPages
+
+    private val browseSettledEmpty: Boolean
+        get() = (mode == SearchMode.GENRE_BROWSE || mode == SearchMode.SERVICE_BROWSE) && genreResults.isEmpty() && !loading && error == null
+
+    /** A browse page answered and nothing in it is shown: the "no titles" message. Never for a page that did not answer. */
+    val showsBrowseEmpty: Boolean get() = browseSettledEmpty && browseAnswered
+
+    /** An "On my services" browse whose first page never answered, and the device is offline: say so instead (#1136). */
+    val showsBrowseOffline: Boolean get() = browseSettledEmpty && !browseAnswered && !online && mode == SearchMode.SERVICE_BROWSE
 
     /** The "For you" row is a placeholder: its titles have not arrived and the library has seeds to fetch them from. */
     val forYouSkeleton: Boolean get() = forYou.isEmpty() && hasForYouSeeds && forYouLoading
@@ -115,6 +146,28 @@ data class SearchUiState(
 
     /** Discover or For you is being fetched: the refresh control is off until it lands, so a second request cannot start (#965). */
     val refreshing: Boolean get() = discoverBusy || forYouRequesting
+}
+
+/** What the "For you" flow reads on each change: the library, the titles skipped or snoozed, the muted genres and the liked genres (#406). */
+private data class ForYouInputs(
+    val library: List<CollectionSummary>,
+    val decidedIds: Set<MediaId>,
+    val muted: MutedGenres,
+    val liked: List<GenreKey>,
+    /** The Discover Retry counter: a Retry asks again even when nothing else changed, so it is part of the inputs. */
+    val again: Int,
+)
+
+/**
+ * One list a For you run publishes. A [settled] one ends the row's placeholder ([SearchUiState.forYouLoading]); a
+ * pending one replaces the titles on screen, empty or not, and leaves the placeholder as it was (#406).
+ */
+private class ForYouEmission(val items: List<MediaSummary>, val settled: Boolean)
+
+/** A Taste Profile that is never filled: the default when none is given, so a test or a build without one has no taste picks. */
+private object NoTasteProfile : TasteProfileApi {
+    override fun observe(): Flow<List<TasteItem>> = flowOf(emptyList())
+    override suspend fun setLiked(item: TasteItem, liked: Boolean): Boolean = false
 }
 
 /**
@@ -135,7 +188,16 @@ class SearchViewModel(
     private val discoverFeed: DiscoverFeed,
     connectivity: ConnectivityMonitor = ConnectivityMonitor.AlwaysOnline,
     animateSkeleton: Flow<Boolean> = flowOf(true),
+    /** The Taste Profile's items; its services narrow "On my services" (#1136). */
+    tasteItems: Flow<List<TasteItem>> = flowOf(emptyList()),
+    /** The Taste Profile (#406): its liked genres add taste picks to "For you" when the library has few seeds. */
+    taste: TasteProfileApi = NoTasteProfile,
 ) : ViewModel() {
+
+    /** The liked genres as Muted Genre keys: the only part of the profile "For you" reads. Re-emits on every change. */
+    private val likedGenres: Flow<List<GenreKey>> = taste.observe()
+        .map { items -> items.filter { it.kind == TasteKind.GENRE }.mapNotNull { TasteForYou.genreKeyOf(it.value) } }
+        .distinctUntilChanged()
 
     private val _state = MutableStateFlow(SearchUiState())
     val state: StateFlow<SearchUiState> = _state.asStateFlow()
@@ -179,8 +241,27 @@ class SearchViewModel(
     private var forYouRetries = 0
     private var forYouRetriesAnswered = 0
 
+    /** Retries answered by the taste picks, settled only after they return (#974): a cancelled run leaves its Retry for the next. */
+    private var tasteRetriesAnswered = 0
+
     /** The seeds whose last For you request failed. Owed until they answer, whatever the age of their copy (#924). */
     private var forYouOwed: Set<MediaId> = emptySet()
+
+    /**
+     * The liked genres whose last taste request failed. Like [forYouOwed] they are owed until they answer, whatever the
+     * age of their stored page, so a failed Refresh inside the TTL is still asked again; and they earn a silent retry on
+     * reconnection, with no banner: the picks are an addition, and offline they must not look like an error (#406).
+     */
+    private var forYouTasteOwed: Set<GenreKey> = emptySet()
+
+    /**
+     * The liked genres the current inputs ask for ([TasteForYou.genresToAsk]). A genre's debt outlives a run that skips
+     * it (the seed budget left no room), but only an eligible genre's debt earns a reconnection retry (#406).
+     */
+    private var tasteEligible: Set<GenreKey> = emptySet()
+
+    /** A seed or eligible genre is still owed, so a reconnection asks For you again (#924, #406). */
+    private fun forYouOwes(): Boolean = forYouOwed.any { it in lastForYouSeeds } || forYouTasteOwed.any { it in tasteEligible }
 
     /**
      * Discover's last refresh failed where the person must be told: it was past its TTL, or the person asked for it,
@@ -205,6 +286,38 @@ class SearchViewModel(
     /** What Settings and the session chip say right now. Read by every load below. */
     private var muting = GenreMuting()
 
+    /** The TMDB provider ids of the person's services in the Taste Profile (#1136). Empty: no chip, no shelf. */
+    private var services: Set<Int> = emptySet()
+
+    /** The first muting has arrived. The shelf waits for it, so it is never loaded unmuted (see [reloadServiceShelf]). */
+    private var mutingKnown = false
+
+    /**
+     * The watch-provider region services results are asked in (#1136); null until Settings reports it, and nothing
+     * services-related is requested before then. Every services request passes it explicitly rather than letting the
+     * repository read the shared locale, which Settings updates on its own collector: a reload reacting to a region
+     * change could otherwise run before that update and ask in the old region.
+     */
+    private var region: String? = null
+
+    /** The region the open service browse's pages were asked in. A later page in another region is dropped, never appended. */
+    private var browseRegion: String? = null
+
+    /**
+     * The device has a network (#249). Offline there is no "On my services": no chip, no shelf, no request (#1136). Starts
+     * false, so neither the chip nor the shelf appears before the monitor's first answer.
+     */
+    private var online = false
+
+    /**
+     * "On my services" is offered: the person has services, the device is online, and the first muting and region have
+     * arrived. The chip and a browse wait for both, so a browse is never started unmuted or in a guessed region.
+     */
+    private fun servicesOffered(): Boolean = services.isNotEmpty() && online && mutingKnown && region != null
+
+    /** The shelf's request in flight; a newer one cancels it, so a late answer never replaces a newer shelf. */
+    private var shelfJob: Job? = null
+
     /**
      * A muting change that Discover has not been re-fetched under. It is owed a network refresh, and it is paid off
      * only by a refresh that succeeds, so a cancelled or failed one leaves it pending for the next reload.
@@ -222,13 +335,42 @@ class SearchViewModel(
             .onEach { next ->
                 val changed = muting.effective != next.effective || muting.forSearch != next.forSearch
                 muting = next
-                _state.update { it.copy(showMuted = next.showMuted, hasMuted = next.hasMuted) }
+                mutingKnown = true
+                _state.update { it.copy(showMuted = next.showMuted, hasMuted = next.hasMuted, servicesAvailable = servicesOffered()) }
                 if (firstMuting) {
-                    loadDiscover()
+                    // A query typed before the first muting keeps its debounce; returnToDiscover loads Discover when it is cleared.
+                    if (!searchPending()) loadDiscover()
+                    reloadServiceShelf()
                 } else if (changed) {
                     onMutingChanged()
+                    reloadServiceShelf()
                 }
                 firstMuting = false
+            }
+            .launchInReporting(viewModelScope)
+        // "On my services" (#1136): the chip and the shelf follow the Taste Profile's services, whenever they change.
+        tasteItems
+            .map(TasteChoices::serviceIds)
+            .distinctUntilChanged()
+            .onEach { ids ->
+                services = ids
+                invalidateServiceResults()
+            }
+            .launchInReporting(viewModelScope)
+        // The region the services are asked in. A change makes every services title on screen another region's: the
+        // shelf and an open browse are invalidated exactly as a services change invalidates them. The first region is
+        // not a change; it only lets the waiting shelf load.
+        settings.observeWatchRegion()
+            .distinctUntilChanged()
+            .onEach { next ->
+                val changed = region != null && region != next
+                region = next
+                if (changed) {
+                    invalidateServiceResults()
+                } else {
+                    _state.update { it.copy(servicesAvailable = servicesOffered()) }
+                    reloadServiceShelf()
+                }
             }
             .launchInReporting(viewModelScope)
         // Independent of loadDiscover's one-shot load: the library can change
@@ -245,33 +387,61 @@ class SearchViewModel(
             triageApi.observeDecidedIds(),
             triageApi.observeSnoozedIds(),
             settings.observeMuting().map { it.effective }.distinctUntilChanged(),
-            forYouAgain,
-        ) { library, decided, snoozed, muted, _ -> Triple(library, decided + snoozed, muted) }
+            // The liked genres (#406) ride with the forYouAgain trigger: combine takes five flows, and both only re-run the section.
+            combine(likedGenres, forYouAgain) { liked, again -> liked to again },
+        ) { library, decided, snoozed, muted, (liked, again) ->
+            // The liked genres only matter while the library is thin: with enough seeds a liked-only change must not restart
+            // the run, which would re-ask the seeds (#406).
+            val picksCanMatter = ForYouSeeding.selectSeeds(library).size < TasteForYou.MIN_SEEDS
+            ForYouInputs(library, decided + snoozed, muted, if (picksCanMatter) liked else emptyList(), again)
+        }
+            // Equal inputs (a liked change that cannot affect the list) do not restart the run. The Retry counter is an input, so a Retry still does.
+            .distinctUntilChanged()
             // The flag is set here, before flatMapLatest starts the request, and cleared only by its emission. A
             // cancelled request (a newer library) never clears it, so the skeleton stays up until the live one answers.
-            .onEach { (library, _, _) ->
-                val seeds = ForYouSeeding.selectSeeds(library)
-                val seeded = seeds.isNotEmpty()
+            .onEach { inputs ->
+                val seeds = ForYouSeeding.selectSeeds(inputs.library)
+                // A profile with too few seeds has taste picks to wait for, so the row is a placeholder too (#406).
+                val tasteGenres = TasteForYou.genresToAsk(seeds.size, inputs.liked)
+                tasteEligible = tasteGenres.toSet()
+                val seeded = seeds.isNotEmpty() || tasteGenres.isNotEmpty()
                 // A different seed set must not keep the previous set's titles on screen while its own copy or
                 // request is pending (#785). The same set (a mute or an unrelated library change) keeps them.
                 val changed = seeds != lastForYouSeeds
                 lastForYouSeeds = seeds
                 _state.update { it.copy(hasForYouSeeds = seeded, forYouLoading = seeded, forYou = if (changed) emptyList() else it.forYou) }
             }
-            .flatMapLatest { (library, decided, muted) -> forYouFlow(library, decided, muted) }
-            .onEach { forYou -> _state.update { it.copy(forYou = forYou, forYouLoading = false) } }
+            .flatMapLatest { inputs -> forYouFlow(inputs) }
+            .onEach { e -> _state.update { it.copy(forYou = e.items, forYouLoading = if (e.settled) false else it.forYouLoading) } }
             .launchInReporting(viewModelScope)
         animateSkeleton
             .onEach { animate -> _state.update { it.copy(animateSkeleton = animate) } }
+            .launchInReporting(viewModelScope)
+        // "On my services" is online only (#1136): the chip is offered and the shelf loaded while the device is online.
+        // Every change of connectivity refreshes the shelf, so a connection that comes back fills it even when Discover
+        // shows no failure. The ViewModel's own reconnection below does not need to do it again.
+        connectivity.isOnline
+            .distinctUntilChanged()
+            .onEach { isOnline ->
+                online = isOnline
+                _state.update { it.copy(servicesAvailable = servicesOffered(), online = isOnline) }
+                reloadServiceShelf()
+                // An open browse was left as it was while offline. It loads again now, on the current muting. A typed query
+                // still inside its debounce is not reloaded: reload() would cancel that pending search and nothing would run it.
+                if (isOnline && _state.value.mode == SearchMode.SERVICE_BROWSE) reload()
+            }
             .launchInReporting(viewModelScope)
         // A failure shown while offline retries itself when the connection
         // comes back, rather than waiting for a tap on Retry (#249).
         connectivity.reconnections()
             .onEach {
                 reconnections++
-                if (showsFailure()) reload() else reconnectedBeforeFailure = true
+                // An open services browse is reloaded by the connectivity collector above on every reconnection; a second
+                // reload here would ask its first page twice. Its failure still gets the one remembered retry.
+                val browseReloaded = _state.value.mode == SearchMode.SERVICE_BROWSE && !searchPending()
+                if (showsFailure() && !browseReloaded) reload() else reconnectedBeforeFailure = true
                 // A seed still owed (its request failed) is asked again now, whatever its copy's age (#924).
-                if (forYouOwed.isNotEmpty()) forYouAgain.update { it + 1 }
+                if (forYouOwes()) forYouAgain.update { it + 1 }
             }
             .launchInReporting(viewModelScope)
         // A reconnection can land while a request is still in flight and fail
@@ -290,20 +460,62 @@ class SearchViewModel(
      * A failure the person can see and a reconnection can fix: the error screen, or a saved Discover copy whose
      * refresh failed (#724). The copy counts only while Discover itself is showing: a typed query has its own
      * pending search, and a retry would cancel it. Both retry on reconnection, so a copy is not stale until a tap.
+     * A pending search hides the failure too ([searchPending]): the reconnection is then remembered, not spent.
      */
     private fun showsFailure(): Boolean {
         val s = _state.value
+        if (searchPending(s)) return false
         val discoverShowing = s.mode == SearchMode.DISCOVER && s.query.isBlank()
         return s.error != null || (discoverShowing && s.discoverSaved)
     }
+
+    /**
+     * The services results on screen came from inputs that no longer hold: the services or the region changed (#1136).
+     * The shelf is cleared rather than shown while the new one loads, and an open browse restarts from its first page on
+     * the new inputs. A typed query still inside its debounce keeps its pending search: the browse under it is only
+     * invalidated, because restarting it would cancel that search. No services left, or offline, means no browse.
+     */
+    private fun invalidateServiceResults() {
+        _state.update { it.copy(servicesAvailable = servicesOffered(), serviceShelf = emptyList()) }
+        val browsing = _state.value
+        if (browsing.mode == SearchMode.SERVICE_BROWSE) {
+            val type = browsing.selectedGenreType
+            when {
+                // selectServices and clearGenre both cancel the debounce that will run the typed search (and drop the
+                // query). The old browse is still invalidated, so its titles cannot outlive the inputs they came from.
+                searchPending(browsing) -> {
+                    restartPaging()
+                    browseRegion = null
+                    _state.update { it.copy(genreResults = emptyList(), genrePage = 1, genreTotalPages = 1, browseAnswered = false) }
+                }
+
+                type == null || !servicesOffered() -> clearGenre()
+
+                else -> {
+                    _state.update { it.copy(genreResults = emptyList(), genrePage = 1, genreTotalPages = 1, browseAnswered = false) }
+                    selectServices(type)
+                }
+            }
+        }
+        reloadServiceShelf()
+    }
+
+    /**
+     * One definition for every automatic restart (a reconnection, a muting change, a service change, the browse's own
+     * retry): a typed query has been entered and no search has run yet, because the debounce is still waiting. Discover
+     * or a browse is showing underneath it, and each restart cancels the job that would run that search. SEARCH_RESULTS
+     * is not pending: its own reload re-runs the same query at once, so it is never blocked. It is only true while a
+     * debounce really is scheduled: everything that cancels one outside SEARCH_RESULTS either runs the search (a Retry)
+     * or drops the query with it (Back, a genre or services browse), so no query is left that nothing will answer.
+     */
+    private fun searchPending(s: SearchUiState = _state.value): Boolean = s.query.isNotBlank() && s.mode != SearchMode.SEARCH_RESULTS
 
     fun onQueryChange(query: String) {
         _state.update { it.copy(query = query) }
         loadJob?.cancel()
         restartPaging()
         if (query.isBlank()) {
-            _state.update { it.copy(mode = SearchMode.DISCOVER, error = null, selectedGenre = null, selectedGenreType = null) }
-            reloadDiscoverIfStale()
+            returnToDiscover()
             return
         }
         loadJob = viewModelScope.launchReporting {
@@ -326,6 +538,8 @@ class SearchViewModel(
             _state.update {
                 it.copy(
                     mode = SearchMode.GENRE_BROWSE,
+                    // A browse opened under a typed query whose debounce has not fired drops it: the debounce was cancelled above.
+                    query = "",
                     selectedGenre = genre,
                     selectedGenreType = type,
                     loading = true,
@@ -336,7 +550,7 @@ class SearchViewModel(
             discoverMedia(type, page = 1, genreId = genre.id, excludedGenreIds = muted.forType(type)).fold(
                 onSuccess = { page ->
                     _state.update {
-                        it.copy(loading = false, genreResults = page.items.filterNot(muted::hides), genrePage = page.page, genreTotalPages = page.totalPages)
+                        it.copy(loading = false, genreResults = page.items.filterNot(muted::hides), genrePage = page.page, genreTotalPages = page.totalPages, browseAnswered = true)
                     }
                 },
                 onFailure = { e -> _state.update { it.copy(loading = false, error = e.toUiText(UiText.Resource(Res.string.error_generic))) } },
@@ -344,22 +558,128 @@ class SearchViewModel(
         }
     }
 
-    /** Leaves [SearchMode.GENRE_BROWSE] back to the discover carousels. */
+    /** "On my services" for one [type] (#1136): switches to [SearchMode.SERVICE_BROWSE] and loads its first page. */
+    fun selectServices(type: MediaType) {
+        val ids = services
+        if (!online && _state.value.mode == SearchMode.SERVICE_BROWSE) {
+            // Offline, an open browse keeps its titles, but titles the current muting hides must leave it. A pending request
+            // is cancelled: its answer would use the muting it started with. Reconnection loads the browse again. A first page
+            // that had not answered leaves nothing to keep: the screen says it is offline (showsBrowseOffline), not "no titles".
+            val muted = muting.effective.without(type, null)
+            loadJob?.cancel()
+            restartPaging()
+            _state.update { it.copy(loading = false, genreResults = it.genreResults.filterNot(muted::hides)) }
+            return
+        }
+        // Services, a network, the first muting and the region: without all four there is no browse to start.
+        if (!servicesOffered()) return
+        val askIn = region ?: return
+        loadJob?.cancel()
+        restartPaging()
+        browseRegion = askIn
+        loadJob = viewModelScope.launchReporting {
+            val muted = muting.effective.without(type, null)
+            // Results already on screen are re-filtered now, so a muting change that the refresh then fails to answer cannot leave them.
+            _state.update {
+                it.copy(
+                    mode = SearchMode.SERVICE_BROWSE,
+                    // As in selectGenre: the typed query's debounce was cancelled above, so the query goes with it.
+                    query = "",
+                    selectedGenre = null,
+                    selectedGenreType = type,
+                    loading = true,
+                    error = null,
+                    genreResults = it.genreResults.filterNot(muted::hides),
+                )
+            }
+            discoverMedia.onServices(type, page = 1, services = ids, excludedGenreIds = muted.forType(type), region = askIn).fold(
+                onSuccess = { page ->
+                    _state.update {
+                        it.copy(loading = false, genreResults = page.items.filterNot(muted::hides), genrePage = page.page, genreTotalPages = page.totalPages, browseAnswered = true)
+                    }
+                },
+                onFailure = { e -> _state.update { it.copy(loading = false, error = e.toUiText(UiText.Resource(Res.string.error_generic))) } },
+            )
+        }
+    }
+
+    /**
+     * Loads the "On my services" shelf on Discover: the first page of movies, then of shows, on the person's services.
+     * Online only and not stored: offline it is empty and nothing is requested. Asked in the current [region]; a region
+     * change clears it and asks again (see [invalidateServiceResults]). A failed request leaves the shelf empty without an error: the
+     * shelf is an extra row, and the rest of Discover already says what is wrong. [fresh] is an explicit refresh's
+     * request for a current answer, past the HTTP cache (as Discover's own shelves are); any other load stays cached.
+     */
+    private fun reloadServiceShelf(fresh: Boolean = false) {
+        val ids = services
+        shelfJob?.cancel()
+        if (ids.isEmpty() || !online) {
+            _state.update { it.copy(serviceShelf = emptyList()) }
+            return
+        }
+        // Like every Discover load, the shelf waits for the first muting and region; their collectors call this again then.
+        val askIn = region
+        if (!mutingKnown || askIn == null) return
+        val mutedNow = muting.effective
+        // The shelf on screen is re-filtered for the new muting now, so a failed refresh cannot keep a title it now excludes.
+        _state.update { it.copy(serviceShelf = it.serviceShelf.filterNot(mutedNow::hides)) }
+        shelfJob = viewModelScope.launchReporting {
+            val results = listOf(MediaType.MOVIE, MediaType.TV).map { type ->
+                discoverMedia.onServices(type, page = 1, services = ids, excludedGenreIds = mutedNow.forType(type), fresh = fresh, region = askIn)
+            }
+            // A failed refresh leaves no shelf rather than the old one: a title from the previous filters must not show as current.
+            val shelf = if (results.any { it.isFailure }) {
+                emptyList()
+            } else {
+                results.flatMap { it.getOrThrow().items.filterNot(mutedNow::hides).take(SERVICE_SHELF_PER_TYPE) }
+            }
+            _state.update { it.copy(serviceShelf = shelf) }
+        }
+    }
+
+    /**
+     * Back from a [SearchMode.GENRE_BROWSE] or [SearchMode.SERVICE_BROWSE] to the discover carousels. A query typed in
+     * the browse whose debounce has not fired yet is dropped with it: this cancels that debounce, so keeping the text
+     * would leave a query that no search will ever answer (see [searchPending]).
+     */
     fun clearGenre() {
         loadJob?.cancel()
         restartPaging()
+        browseRegion = null
+        returnToDiscover()
+    }
+
+    /**
+     * The one way back to Discover, for a cleared query and for Back alike. Whatever was loading (a browse's first page,
+     * a cold Discover load, a search) has just been cancelled, and nothing else clears `loading`, so Discover would keep
+     * its skeleton up. Discover with no content (a cold load cancelled or failed, also by a browse opened during it) is
+     * started again here: the error is cleared, so leaving it would show no shelves, no error and no Retry. Otherwise
+     * nothing reloads it unless it is stale.
+     */
+    private fun returnToDiscover() {
+        val s = _state.value
+        val discoverNeverLoaded = s.movieGenres.isEmpty() && s.tvGenres.isEmpty() &&
+            s.popularMovies.isEmpty() && s.popularTv.isEmpty()
         _state.update {
             it.copy(
                 mode = SearchMode.DISCOVER,
+                query = "",
+                error = null,
                 selectedGenre = null,
                 selectedGenreType = null,
                 genreResults = emptyList(),
                 genrePage = 1,
                 genreTotalPages = 1,
-                error = null,
+                browseAnswered = false,
+                loading = false,
             )
         }
-        reloadDiscoverIfStale()
+        when {
+            discoverStale -> reloadDiscoverIfStale()
+
+            // The first Discover waits for the first muting (see the muting collector), so it is not started before it.
+            discoverNeverLoaded && mutingKnown -> loadDiscover()
+        }
     }
 
     /** Loads the next page for whichever paged mode is active; a no-op in [SearchMode.DISCOVER]. */
@@ -369,6 +689,7 @@ class SearchViewModel(
         when (s.mode) {
             SearchMode.SEARCH_RESULTS -> if (s.canLoadMoreResults) pageJob = viewModelScope.launchReporting { runSearch(s.query, s.resultsPage + 1) }
             SearchMode.GENRE_BROWSE -> if (s.canLoadMoreGenreResults) loadMoreGenreResults(s)
+            SearchMode.SERVICE_BROWSE -> if (s.canLoadMoreGenreResults) loadMoreServiceResults(s)
             SearchMode.DISCOVER -> Unit
         }
     }
@@ -380,6 +701,13 @@ class SearchViewModel(
      */
     fun retry() {
         val s = _state.value
+        // A Retry still on screen while a typed query waits on its debounce runs that search now: reloading what is
+        // underneath would cancel the debounce and leave the query unanswered.
+        if (searchPending(s)) {
+            loadJob?.cancel()
+            loadJob = viewModelScope.launchReporting { runSearch(s.query, page = 1) }
+            return
+        }
         if (s.mode == SearchMode.DISCOVER) {
             // A Discover load in flight is not restarted: a second request would cancel the first and ask TMDB twice
             // (#965). The Retry is recorded instead, and that load's outcome follows the person's request (#980).
@@ -417,9 +745,16 @@ class SearchViewModel(
      */
     private fun reload(userInitiated: Boolean = false) {
         val s = _state.value
+        // Backstop for every automatic caller: a typed query still waiting on its debounce is not cancelled by a restart.
+        if (!userInitiated && searchPending(s)) return
         when (s.mode) {
             // An explicit retry asks the network even when the stored copy is still fresh (#724).
-            SearchMode.DISCOVER -> loadDiscover(forced = true, userInitiated = userInitiated)
+            SearchMode.DISCOVER -> {
+                loadDiscover(forced = true, userInitiated = userInitiated)
+                // The shelf is the one Discover part that is never stored, so a reconnection or a Retry refills it (#1136).
+                // Only the person's own Retry or Refresh asks TMDB for a current shelf; a reconnection stays cached.
+                reloadServiceShelf(fresh = userInitiated)
+            }
 
             SearchMode.SEARCH_RESULTS -> {
                 loadJob?.cancel()
@@ -431,6 +766,8 @@ class SearchViewModel(
                 val type = s.selectedGenreType
                 if (genre != null && type != null) selectGenre(genre, type)
             }
+
+            SearchMode.SERVICE_BROWSE -> s.selectedGenreType?.let { selectServices(it) }
         }
     }
 
@@ -442,12 +779,11 @@ class SearchViewModel(
      */
     private fun onMutingChanged() {
         val s = _state.value
-        val searchPending = s.mode == SearchMode.DISCOVER && s.query.isNotBlank()
-        if (s.mode != SearchMode.DISCOVER || searchPending) {
+        if (s.mode != SearchMode.DISCOVER || searchPending(s)) {
             discoverStale = true
             staleMarks++
         }
-        if (!searchPending) reload()
+        reload()
     }
 
     private fun reloadDiscoverIfStale() {
@@ -569,6 +905,37 @@ class SearchViewModel(
         }
     }
 
+    private fun loadMoreServiceResults(current: SearchUiState) {
+        val type = current.selectedGenreType ?: return
+        val ids = services
+        // The next page is asked in the region the browse's first page was. A browse whose region has gone (a region
+        // change restarts it) has no next page here, so a page from two regions is never assembled.
+        val askIn = browseRegion
+        // Offline there is no next page to ask for: the browse keeps what it shows (#1136).
+        if (ids.isEmpty() || !online) return
+        if (askIn == null || askIn != region) return
+        pageJob = viewModelScope.launchReporting {
+            _state.update { it.copy(loadingMore = true) }
+            val muted = muting.effective.without(type, null)
+            val shown = current.genreResults.idSet()
+            discoverMedia.onServices(type, current.genrePage + 1, services = ids, excludedGenreIds = muted.forType(type), shown = shown, region = askIn).fold(
+                onSuccess = { page ->
+                    _state.update {
+                        // The region changed while this page was asked for: it belongs to a browse no longer on screen.
+                        if (browseRegion != askIn) return@update it.copy(loadingMore = false)
+                        it.copy(
+                            loadingMore = false,
+                            genreResults = it.genreResults + page.items.filterNot(muted::hides),
+                            genrePage = page.page,
+                            genreTotalPages = page.totalPages,
+                        )
+                    }
+                },
+                onFailure = { e -> _state.update { it.copy(loadingMore = false, error = e.toUiText(UiText.Resource(Res.string.error_generic))) } },
+            )
+        }
+    }
+
     private suspend fun runSearch(query: String, page: Int) {
         if (page == 1) {
             restartPaging()
@@ -629,44 +996,95 @@ class SearchViewModel(
      * every emission, so a title saved, skipped or snoozed meanwhile never returns
      * from the copy, and a mute change re-filters the same stored answers.
      */
-    private fun forYouFlow(library: List<CollectionSummary>, decidedIds: Set<MediaId>, muted: MutedGenres): Flow<List<MediaSummary>> = flow {
+    private fun forYouFlow(inputs: ForYouInputs): Flow<ForYouEmission> = flow {
         forYouRequests++
         publishInFlight()
         try {
-            emitForYou(library, decidedIds, muted)
+            emitForYou(inputs)
         } finally {
             forYouRequests--
             publishInFlight()
         }
     }
 
-    private suspend fun FlowCollector<List<MediaSummary>>.emitForYou(library: List<CollectionSummary>, decidedIds: Set<MediaId>, muted: MutedGenres) {
+    /**
+     * One For you run (#406, #785, #924, #974). What it publishes, in order, by case. *Pending* replaces the titles on
+     * screen, empty or not, and keeps the placeholder; *settled* ends it. Every list is filtered against the library, the
+     * decided titles and the muted genres when it is published, so an excluded title never survives a pending emission.
+     *
+     * | Seeds | Genres to ask | 1. copy on hand                                    | 2. seeds answered | 3. genres answered |
+     * |-------|---------------|----------------------------------------------------|-------------------|--------------------|
+     * | 0     | none          | -                                                  | -                 | settled `[]`       |
+     * | 0     | some          | pending: the stored genre pages, any age, or `[]`  | -                 | settled            |
+     * | 1+    | none          | settled, when a seed copy exists                   | pending           | settled            |
+     * | 1+    | some          | pending, when a seed copy or a genre page exists   | pending           | settled            |
+     *
+     * A seedless run always publishes its step 1, empty or not. A seeded run with no copy at all publishes nothing at step
+     * 1: a new seed set was already cleared by the inputs' `onEach`, and the same set keeps its titles until an answer
+     * lands. A cancelled run (newer inputs) publishes nothing more.
+     *
+     * The debts. A seed debt is written only once its requests have returned, so a cancelled run leaves it alone. A taste
+     * debt gains each genre as its request fails (#406), so a cancelled run keeps the failures it had already seen; it
+     * loses a genre only when a run over that genre completes:
+     *
+     * | Debt               | After a run over its seeds or genres                    | A run with none | Earns a reconnection retry while |
+     * |--------------------|---------------------------------------------------------|-----------------|----------------------------------|
+     * | [forYouOwed]       | `(owed - seeds) + failed` on return; a Retry asks all   | unchanged       | owed and a current seed          |
+     * | [forYouTasteOwed]  | `+ genre` as each fails; `- genre` as each succeeds; `(owed - genres) + failed` on return | unchanged | owed and in [tasteEligible] |
+     *
+     * A key the seed budget skips keeps its debt, so when it comes back it is asked whatever its copy's age; and a key no
+     * longer eligible never earns a run, so a library with [TasteForYou.MIN_SEEDS] seeds gains no extra request.
+     */
+    private suspend fun FlowCollector<ForYouEmission>.emitForYou(inputs: ForYouInputs) {
+        val library = inputs.library
+        val decidedIds = inputs.decidedIds
+        val muted = inputs.muted
+        val liked = inputs.liked
         val seeds = ForYouSeeding.selectSeeds(library)
-        if (seeds.isEmpty()) {
-            forYouOwed = emptySet()
-            forYouRetriesAnswered = forYouRetries
-            forYouBanner = false
-            publishBanner()
-            emit(emptyList())
-            return
-        }
+        // Taste picks fill the room the library leaves under TasteForYou.MIN_SEEDS (#406). With enough seeds, or no liked genre, none are asked.
+        val picksToAsk = TasteForYou.genresToAsk(seeds.size, liked)
         val excluded = library.mapTo(mutableSetOf()) { it.mediaId } + decidedIds
-        fun shown(answers: List<ForYouAnswer>): List<MediaSummary> = ForYouSeeding.mergeAndExclude(answers.map { it.items }, excluded).filterNot(muted::hides)
+        fun shown(answers: List<ForYouAnswer>, picks: List<MediaSummary>): List<MediaSummary> = ForYouSeeding.mergeAndExclude(answers.map { it.items } + listOf(picks), excluded).filterNot(muted::hides)
 
-        // Everything the run reads before it suspends: the Retry it answers, the seeds it owes, and the reconnections so
-        // far. The language and the erase count are captured with the run itself (#965).
+        // Everything the run reads before it suspends: the Retry it answers, and the reconnections so far. The seeds and the
+        // taste picks each settle their own Retry: a seed answer must not be held back by a slow taste request, and a
+        // cancelled run keeps the Retry its taste request had not yet answered (#974).
         val retries = forYouRetries
         val forced = retries > forYouRetriesAnswered
+        val tasteForced = retries > tasteRetriesAnswered
         val reconnectsAtStart = reconnections
-        val mustAsk = if (forced) seeds.toSet() else forYouOwed.intersect(seeds)
+
+        if (seeds.isEmpty()) {
+            // No seed to ask about: the library's own answers are none, so only the taste picks (if any) can show. No
+            // seed request means no failure to report, so the banner is cleared as it was for an empty library. A seed
+            // debt is left as it is: nothing answered it (see the table).
+            forYouRetriesAnswered = retries
+            forYouBanner = false
+            publishBanner()
+            if (picksToAsk.isEmpty()) {
+                tasteRetriesAnswered = retries
+                emit(ForYouEmission(emptyList(), settled = true))
+                return
+            }
+            // The stored taste pages show first; the fresh ones replace them when their requests settle.
+            val run = discoverFeed.startRun()
+            emit(ForYouEmission(shown(emptyList(), discoverFeed.storedTastePicks(run, picksToAsk)), settled = false))
+            emitTastePicks(TasteAsk(run, picksToAsk, muted, tasteForced, retries, reconnectsAtStart)) { picks -> shown(emptyList(), picks) }
+            return
+        }
+
+        val mustAsk = if (forced) seeds.toSet() else forYouOwed.intersect(seeds.toSet())
         val run = discoverFeed.startForYou(seeds, mustAsk)
         val stored = discoverFeed.forYouStored(run)
-        if (stored != null) emit(shown(stored))
+        val cachedPicks = discoverFeed.storedTastePicks(run.run, picksToAsk)
+        // The copy on hand shows at once: the saved answers, and the saved taste pages whether or not a recommendation copy
+        // exists. It ends the placeholder only when no taste request is to come (#965); otherwise an empty copy would.
+        if (stored != null || cachedPicks.isNotEmpty()) emit(ForYouEmission(shown(stored.orEmpty(), cachedPicks), settled = picksToAsk.isEmpty()))
         val refresh = discoverFeed.refreshForYou(run, stored) { seed -> recommendationsUseCase(seed, fresh = true) }
-        // Settled only when the run returns. A run cancelled by a newer library keeps the Retry and the owed seeds it was
-        // given, so the next run still asks for them.
+        // Settled when the seed answers return, so a held or cancelled run leaves the seed marks alone. A cancelled run keeps
+        // the seeds it owes, so the next one still asks for them; a seed this run did not include keeps its debt.
         forYouRetriesAnswered = retries
-        forYouOwed = refresh.failed
+        forYouOwed = (forYouOwed - seeds.toSet()) + refresh.failed
         // Written only once the run has answered, so a held or cancelled run leaves the mark alone (#974). A forced request
         // says so when it failed, even inside the TTL. An automatic failure keeps what the person was told; a request that
         // answers in full clears the mark, and a run that asked nothing changes nothing.
@@ -676,12 +1094,51 @@ class SearchViewModel(
             else -> forYouBanner
         }
         publishBanner()
-        emit(shown(refresh.answers))
-        // A reconnection that landed while the request was in flight found it still failing: ask once more, as Discover does (#249, #924).
-        if (forYouOwed.isNotEmpty() && reconnections != reconnectsAtStart) forYouAgain.update { it + 1 }
+        // The library's answers are ready now, beside the stored taste pages already on screen; the fresh taste picks
+        // replace those when their requests settle (#406).
+        emit(ForYouEmission(shown(refresh.answers, cachedPicks), settled = false))
+        emitTastePicks(TasteAsk(run.run, picksToAsk, muted, tasteForced, retries, reconnectsAtStart)) { picks -> shown(refresh.answers, picks) }
+    }
+
+    /** What one For you run asks of the taste picks (#406), and what it read when it started: its Retry and the reconnections. */
+    private class TasteAsk(
+        val run: DiscoverRun,
+        val genres: List<GenreKey>,
+        val muted: MutedGenres,
+        val forced: Boolean,
+        val retries: Int,
+        val reconnectsAtStart: Int,
+    )
+
+    /**
+     * Asks for the taste picks and emits the settled list, the same way whether or not the library has seeds (#406). A
+     * genre still owed by an earlier failure is asked whatever its page's age, and each settles its own mark only once
+     * the requests return, so a cancelled run keeps them; a genre this run did not ask keeps its debt. A failure is owed as
+     * soon as its request fails, so a run cancelled by a later genre's request still leaves it owed, and a genre's debt is
+     * cleared as soon as its own request answers, so a cancelled run never asks again for a genre it already has. A reconnection
+     * that landed while a request was in flight found it still failing: the run asks once more, as Discover does (#249, #924).
+     */
+    private suspend fun FlowCollector<ForYouEmission>.emitTastePicks(ask: TasteAsk, shown: (List<MediaSummary>) -> List<MediaSummary>) {
+        val asked = ask.genres.toSet()
+        val taste = discoverFeed.tastePicks(
+            ask.run,
+            ask.genres,
+            ask.muted,
+            ask.forced,
+            mustAsk = forYouTasteOwed.intersect(asked),
+            onFailure = { genre -> forYouTasteOwed = forYouTasteOwed + genre },
+            onSuccess = { genre -> forYouTasteOwed = forYouTasteOwed - genre },
+        )
+        tasteRetriesAnswered = ask.retries
+        forYouTasteOwed = (forYouTasteOwed - asked) + taste.failed
+        emit(ForYouEmission(shown(taste.picks), settled = true))
+        if (forYouOwes() && reconnections != ask.reconnectsAtStart) forYouAgain.update { it + 1 }
     }
 
     private companion object {
         const val DEBOUNCE_MS = 300L
+
+        /** How many titles the "On my services" shelf takes from each of movies and shows (#1136). */
+        const val SERVICE_SHELF_PER_TYPE = 10
     }
 }
