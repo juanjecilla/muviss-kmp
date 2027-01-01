@@ -50,6 +50,12 @@ expect fun platformIoDispatcher(): CoroutineDispatcher
  * iOS and JVM drivers, so the `transaction { }` blocks that run only those and plain code stay where they are
  * (#1413: sync, backup restore, delete all data, lists, co-watch and the episode catalog). A body that switches
  * dispatcher, collects a `Flow`, takes a `Mutex` or delays must run through [TransactionThread.runInTransaction].
+ *
+ * Inside such a body, SQL must stay on the transaction thread, or be started through `AppDispatchers.io`, which
+ * [TransactionAwareDispatcher] sends to the open transaction's thread. SQL started under any other dispatcher, such as
+ * `Dispatchers.Default`, is not part of the transaction: on desktop it runs on a thread with its own connection and
+ * cannot see the transaction's uncommitted writes. The body itself resumes on the transaction thread once the
+ * `withContext` call returns.
  */
 expect fun newTransactionThreadDispatcher(): CoroutineDispatcher
 
