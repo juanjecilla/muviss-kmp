@@ -170,31 +170,40 @@ class NextPickResultModeWritersTest {
         assertWriterLeavesServedDefault { it.get<CoWatchApi>().setPoolSource(PoolSource.Named("watchlist")) }
     }
 
+    /** A backup file with `region` = US; [stampField] is the optional trailing `displayPreferencesUpdatedAtEpochMs`. */
+    private fun settingsBackup(stampField: String): String = """
+        {
+          "exportedAtEpochMs": 1759000000000,
+          "collection": [],
+          "progress": [],
+          "settings": {
+            "theme": "SYSTEM",
+            "language": "en",
+            "region": "US",
+            "animationsEnabled": true,
+            "triageDeckAnimations": true,
+            "tickAnimations": true,
+            "triageControlScheme": "TAP",
+            "triageSnoozePeriod": "WEEK",
+            "triageSnoozePlacement": "END",
+            "mutedGenres": "",
+            "mutedGenresInSearch": false$stampField
+          }
+        }
+    """.trimIndent()
+
     @Test
     fun settings_restore_writer_leaves_the_served_default() = runTest {
-        val backup = """
-            {
-              "exportedAtEpochMs": 1759000000000,
-              "collection": [],
-              "progress": [],
-              "settings": {
-                "theme": "SYSTEM",
-                "language": "en",
-                "region": "US",
-                "animationsEnabled": true,
-                "triageDeckAnimations": true,
-                "tickAnimations": true,
-                "triageControlScheme": "TAP",
-                "triageSnoozePeriod": "WEEK",
-                "triageSnoozePlacement": "END",
-                "mutedGenres": "",
-                "mutedGenresInSearch": false,
-                "displayPreferencesUpdatedAtEpochMs": 1
-              }
-            }
-        """.trimIndent()
+        val backup = settingsBackup(stampField = ",\n    \"displayPreferencesUpdatedAtEpochMs\": 1")
         // The backup's stamped region is a real choice, so it replaces the seeded one.
         assertWriterLeavesServedDefault(regionAfter = "US") { it.get<BackupRestorer>().restore(backup) }
+    }
+
+    @Test
+    fun settings_restore_legacy_backup_keeps_the_seeded_region() = runTest {
+        // No stamp: a legacy US never replaces a seeded region (DisplayPreferencesRestorer), so the device's ES stays.
+        val backup = settingsBackup(stampField = "")
+        assertWriterLeavesServedDefault(regionAfter = "ES") { it.get<BackupRestorer>().restore(backup) }
     }
 }
 
