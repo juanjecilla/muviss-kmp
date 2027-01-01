@@ -45,6 +45,11 @@ expect fun platformIoDispatcher(): CoroutineDispatcher
  * A thread that runs database transactions, one at a time. SQLDelight keeps an open transaction in a thread-local
  * and refuses to end it on another thread (`checkThreadConfinement`), so a body that suspends and resumes elsewhere
  * would leave its transaction open and unrolled-back (#1406). Pinning the body to one thread prevents that.
+ *
+ * Only a body that can actually suspend needs it. The generated queries complete without suspending on the Android,
+ * iOS and JVM drivers, so the `transaction { }` blocks that run only those and plain code stay where they are
+ * (#1413: sync, backup restore, delete all data, lists, co-watch and the episode catalog). A body that switches
+ * dispatcher, collects a `Flow`, takes a `Mutex` or delays must run through [TransactionThread.runInTransaction].
  */
 expect fun newTransactionThreadDispatcher(): CoroutineDispatcher
 
