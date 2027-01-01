@@ -53,10 +53,13 @@ internal class DiscoverSource(
         val statuses = collection().observeSummaries().first().associate { it.mediaId to it.status }
         val types = listOfNotNull(criteria.type).ifEmpty { listOf(MediaType.MOVIE, MediaType.TV) }
         val muted = effectiveMuting(criteria, muting.current())
-        val services = if (criteria.onlyMyServices) serviceIds(taste()) else emptySet()
+        // One read per pick: a region change while the catalogues load must not split the ids from the watch region.
+        val pickRegion = region()
+        // The region's resolved ids plus the static same-service widening (#1297), as the two mechanisms are both kept.
+        val services = if (criteria.onlyMyServices) serviceIdsIn(taste(), metadata, pickRegion) + serviceIds(taste()) else emptySet()
         return types.flatMap { type ->
             val page = try {
-                metadata.discoverFiltered(type, page = 1, filters = filtersFor(criteria, type, muted, services))
+                metadata.discoverFiltered(type, page = 1, filters = filtersFor(criteria, type, muted, services, pickRegion))
             } catch (failure: MetadataError) {
                 if (criteria.source == PickSource.EITHER) return@flatMap emptyList() else throw failure
             }
@@ -70,15 +73,21 @@ internal class DiscoverSource(
         }
     }
 
-    private fun filtersFor(criteria: PickCriteria, type: MediaType, muted: MutedGenres, services: Set<Int>): DiscoverFilters {
+    private fun filtersFor(
+        criteria: PickCriteria,
+        type: MediaType,
+        muted: MutedGenres,
+        services: Set<Int>,
+        region: String,
+    ): DiscoverFilters {
         val runtime = runtimeBounds(criteria.runtime)
         val era = eraBounds(criteria.era)
-        val certification = criteria.company?.takeIf { it == PickCompany.FAMILY }?.let { FamilyCertifications.forRegion(region(), type) }
+        val certification = criteria.company?.takeIf { it == PickCompany.FAMILY }?.let { FamilyCertifications.forRegion(region, type) }
         return DiscoverFilters(
             genreIds = MoodGenres.genreIds(criteria.moods, type),
             excludedGenreIds = muted.forType(type),
             watchProviderIds = services,
-            watchRegion = region().takeIf { services.isNotEmpty() },
+            watchRegion = region.takeIf { services.isNotEmpty() },
             minRuntimeMinutes = runtime.first,
             maxRuntimeMinutes = runtime.second,
             originalLanguage = criteria.originalLanguage,

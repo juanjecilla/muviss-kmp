@@ -4,7 +4,7 @@ package com.codingpit.muviss.feature.search.ui
 
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.test.onNodeWithText
-import androidx.compose.ui.test.runComposeUiTest
+import androidx.compose.ui.test.v2.runComposeUiTest
 import com.codingpit.muviss.core.common.SystemClock
 import com.codingpit.muviss.core.designsystem.theme.MuvissTheme
 import com.codingpit.muviss.feature.search.domain.EpisodeDetailUseCase

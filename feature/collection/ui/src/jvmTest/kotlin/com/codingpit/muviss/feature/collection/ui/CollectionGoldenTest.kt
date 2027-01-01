@@ -3,7 +3,7 @@
 package com.codingpit.muviss.feature.collection.ui
 
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.test.runComposeUiTest
+import androidx.compose.ui.test.v2.runComposeUiTest
 import com.codingpit.muviss.core.common.AppClock
 import com.codingpit.muviss.core.designsystem.theme.MuvissTheme
 import com.codingpit.muviss.core.testing.GoldenSurface

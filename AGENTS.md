@@ -108,6 +108,12 @@ maintainer's inbox, so one that is not on the item is a step nobody sees.
   and the PR says so. Never bypass a red check.
 - **One epic, one PR, in order.** The next one branches from the `develop` that
   contains the last.
+- **A commit message that quotes the skip-CI marker suppresses its `push` and
+  `pull_request` runs.** GitHub honours the marker anywhere in the message, so
+  a PR can show no checks at all, and a required check left pending that way
+  blocks the merge. It does not stop `pull_request_target` (`release-forward.yml`
+  still runs), `schedule` or `workflow_dispatch`. Describe the marker in words
+  rather than copying it, and if a head has no runs, push a new commit.
 
 ## Every feature reaches the landing in the same PR
 

@@ -140,6 +140,13 @@ end
 # The plumbing against a real repository: the merge commit is built from the
 # objects alone, so no ref moves until the caller pushes it.
 class ReleaseMergeRepoTest < Minitest::Test
+  # A missing file at a real revision is an empty side; an unresolvable revision raises (it is not the same answer).
+  def test_show_reads_a_missing_file_as_empty_and_an_unresolvable_revision_as_an_error
+    assert_equal "", repo.send(:show, @base, "no-such-file.txt")
+    assert_equal "base\n", repo.send(:show, @base, "app.txt")
+    assert_raises(RuntimeError) { repo.send(:show, "0" * 40, "app.txt") }
+  end
+
   def setup
     @dir = Dir.mktmpdir
     git("init", "-q", "-b", "main")
@@ -365,6 +372,19 @@ class VerifyUnionTest < Minitest::Test
     commit = doctored(union_of(main, head), {}, [main, head])
     reason = repo.verify_union(commit, main: main, head: head)
     assert_match(/shared\.txt changed on both sides/, reason)
+  end
+
+  # Round 2 of #1576: unrelated histories are a reason, and an executable changelog union still verifies.
+  def test_an_executable_changelog_union_verifies
+    blob = git("rev-parse", "#{union_of}:CHANGELOG.md")
+    Dir.mktmpdir do |idx_dir|
+      env = { "GIT_INDEX_FILE" => File.join(idx_dir, "index") }
+      git_env(env, "read-tree", union_of)
+      git_env(env, "update-index", "--add", "--cacheinfo", "100755,#{blob},CHANGELOG.md")
+      tree = git_env(env, "write-tree")
+      commit = git_env({}, "commit-tree", tree, "-p", @main, "-p", @head, stdin: "exec union")
+      assert_nil repo.verify_union(commit, main: @main, head: @head)
+    end
   end
 
   def test_two_merge_bases_hold
@@ -1185,5 +1205,230 @@ class DriftTest < Minitest::Test
     assert_includes reason, "release/1.1.0"
     assert_includes reason, "A release branch conflicts with main"
     assert_includes ReleaseMerge.drift_reason(%w[a b], "hotfix/1.0.1"), "2 changes"
+  end
+end
+
+# The sync merge (#c): main merged INTO a release branch. Each conflict resolves only by its fixed rule; a code
+# conflict fails closed. verify_sync recomputes the merge from the two heads and compares trees, so a commit made by
+# hand is refused however it is shaped.
+class SyncMergeTest < Minitest::Test
+  ADR = "docs/adr/0030-staged-releases.md"
+  NOTES = "fastlane/release-notes/v1.2.0/en-US.txt"
+
+  def setup
+    @dir = Dir.mktmpdir
+    git("init", "-q", "-b", "main")
+    git("config", "user.email", "t@example.com")
+    git("config", "user.name", "test")
+    git("config", "commit.gpgsign", "false")
+    write("CHANGELOG.md", "# Changelog\n\nHeader.\n\n## 1.2.0 — x\n\nold\n")
+    write("app.txt", "base\n")
+    write(ADR, "# ADR 30\n\nThe decision.\n")
+    write(NOTES, "base notes\n")
+    git("add", "-A")
+    git("commit", "-q", "-m", "base")
+    @base = git("rev-parse", "HEAD")
+    git("switch", "-q", "-c", "release", @base)
+  end
+
+  def teardown
+    FileUtils.remove_entry(@dir) if @dir && File.directory?(@dir)
+  end
+
+  def repo = (@repo ||= ReleaseMerge::Repo.new(dir: @dir))
+
+  def write(path, text)
+    full = File.join(@dir, path)
+    FileUtils.mkdir_p(File.dirname(full))
+    File.write(full, text)
+  end
+
+  def git(*args)
+    out, err, status = Open3.capture3("git", *args, chdir: @dir)
+    raise "git #{args.join(' ')} failed: #{err}" unless status.success?
+
+    out.force_encoding(Encoding::UTF_8).strip
+  end
+
+  # Main gets `main_edits`, the release branch gets `release_edits`; returns [release_head, main_head].
+  def diverge(release_edits, main_edits)
+    git("switch", "-q", "--detach", @base)
+    main_edits.each { |path, text| write(path, text) }
+    git("add", "-A")
+    git("commit", "-q", "-m", "main edit")
+    main = git("rev-parse", "HEAD")
+    git("switch", "-q", "release")
+    release_edits.each { |path, text| write(path, text) }
+    git("add", "-A")
+    git("commit", "-q", "-m", "release edit")
+    [git("rev-parse", "HEAD"), main]
+  end
+
+  def test_both_sides_amending_an_adr_resolve_to_the_union_and_build_a_merge
+    release, main = diverge({ ADR => "# ADR 30\n\nThe decision.\n\n2026-12-03 release amendment\n" },
+                            { ADR => "# ADR 30\n\nThe decision.\n\n2026-12-12 main amendment\n" })
+    result = repo.sync_merge(release, main, message: "sync")
+    assert_nil result[:reason]
+    assert_equal [release, main], git("rev-list", "--parents", "-n", "1", result[:commit]).split[1..]
+    text = git("show", "#{result[:commit]}:#{ADR}")
+    assert_includes text, "release amendment"
+    assert_includes text, "main amendment"
+    refute_includes text, "<<<<<<<"
+  end
+
+  def test_a_code_conflict_is_refused_for_a_person_with_no_commit
+    release, main = diverge({ "app.txt" => "release\n" }, { "app.txt" => "main\n" })
+    result = repo.sync_merge(release, main, message: "sync")
+    assert_nil result[:commit]
+    assert_match(/app\.txt/, result[:reason])
+  end
+
+  def test_a_conflicting_release_note_takes_the_release_branch_side
+    release, main = diverge({ NOTES => "release notes\n" }, { NOTES => "main notes\n" })
+    result = repo.sync_merge(release, main, message: "sync")
+    assert_nil result[:reason]
+    assert_equal "release notes", git("show", "#{result[:commit]}:#{NOTES}")
+  end
+
+  def test_a_note_the_release_deleted_stays_deleted
+    git("switch", "-q", "--detach", @base)
+    write(NOTES, "main notes\n")
+    git("commit", "-qam", "main edits the note")
+    main = git("rev-parse", "HEAD")
+    git("switch", "-q", "release")
+    git("rm", "-q", NOTES)
+    git("commit", "-q", "-m", "release deletes the note")
+    release = git("rev-parse", "HEAD")
+    result = repo.sync_merge(release, main, message: "sync")
+    assert_nil result[:reason]
+    assert_equal "", git("ls-tree", result[:commit], NOTES)
+  end
+
+  def test_a_changelog_conflict_takes_the_changelog_union
+    release, main = diverge({ "CHANGELOG.md" => "# Changelog\n\nHeader.\n\n## 1.4.0 — z\n\nbranch\n\n## 1.2.0 — x\n\nold\n" },
+                            { "CHANGELOG.md" => "# Changelog\n\nHeader.\n\n## 1.3.0 — y\n\nmain\n\n## 1.2.0 — x\n\nold\n" })
+    result = repo.sync_merge(release, main, message: "sync")
+    assert_nil result[:reason]
+    assert_equal %w[1.4.0 1.3.0 1.2.0], git("show", "#{result[:commit]}:CHANGELOG.md").scan(/^## (\d+\.\d+\.\d+)/).flatten
+  end
+
+  # Round 1 of #1576: a quoted path is read as its name, a refused resolution is a reason, the mode is kept, and the
+  # changelog header is main's unless the frozen-history rule names the release's.
+  # Puts a file on the base (under the release branch, so the diverge helper starts from it), and moves @base to it.
+  def base_with(path, text, mode: "100644")
+    git("switch", "-q", "release")
+    write(path, text)
+    File.chmod(0o755, File.join(@dir, path)) if mode == "100755"
+    git("add", "-A")
+    git("commit", "-q", "-m", "base #{path}")
+    @base = git("rev-parse", "HEAD")
+  end
+
+  def test_an_adr_whose_name_needs_quoting_still_resolves_to_the_union
+    quoted = "docs/adr/quote\".md"
+    base_with(quoted, "# Q\n\nbase\n")
+    release, main = diverge({ quoted => "# Q\n\nbase\n\nrelease amendment\n" },
+                            { quoted => "# Q\n\nbase\n\nmain amendment\n" })
+    result = repo.sync_merge(release, main, message: "sync")
+    assert_nil result[:reason]
+    assert_includes git("show", "#{result[:commit]}:#{quoted}"), "main amendment"
+  end
+
+  def test_a_changelog_section_both_sides_changed_differently_is_a_reason_not_an_exception
+    release, main = diverge({ "CHANGELOG.md" => "# Changelog\n\nHeader.\n\n## 1.3.0 — x\n\nrelease text\n\n## 1.2.0 — x\n\nold\n" },
+                            { "CHANGELOG.md" => "# Changelog\n\nHeader.\n\n## 1.3.0 — x\n\nmain text\n\n## 1.2.0 — x\n\nold\n" })
+    result = repo.sync_merge(release, main, message: "sync")
+    assert_nil result[:commit]
+    assert_match(/1\.3\.0/, result[:reason])
+  end
+
+  def test_a_note_both_sides_edit_keeps_its_executable_mode
+    base_with(NOTES, "base notes\n", mode: "100755")
+    release, main = diverge({ NOTES => "release notes\n" }, { NOTES => "main notes\n" })
+    result = repo.sync_merge(release, main, message: "sync")
+    assert_nil result[:reason]
+    assert_equal "100755", git("ls-tree", result[:commit], NOTES).split.first
+  end
+
+  def test_the_changelog_keeps_the_frozen_history_header_the_release_names
+    release, main = diverge({ "CHANGELOG.md" => "# Changelog\n\nFrozen history: see docs/changelog/.\n\n## 1.4.0 — z\n\nbranch\n\n## 1.2.0 — x\n\nold\n" },
+                            { "CHANGELOG.md" => "# Changelog\n\nold header\n\n## 1.3.0 — y\n\nmain\n\n## 1.2.0 — x\n\nold\n" })
+    result = repo.sync_merge(release, main, message: "sync")
+    assert_nil result[:reason]
+    assert_match(/docs\/changelog/, git("show", "#{result[:commit]}:CHANGELOG.md").lines.first(4).join)
+  end
+
+  def test_two_merge_bases_are_refused
+    release, main = diverge({ "feature.txt" => "x\n" }, { "other.txt" => "y\n" })
+    repo.define_singleton_method(:merge_bases) { |*_args| [@base, "deadbeef"] }
+    result = repo.sync_merge(release, main, message: "sync")
+    assert_nil result[:commit]
+    assert_match(/merge bases/, result[:reason])
+  end
+
+  def test_unrelated_histories_are_a_reason_not_an_exception
+    git("switch", "-q", "--orphan", "unrelated")
+    write("other.txt", "unrelated\n")
+    git("add", "-A")
+    git("commit", "-q", "-m", "unrelated root")
+    unrelated = git("rev-parse", "HEAD")
+    git("switch", "-q", "release")
+    result = repo.sync_merge("release", unrelated, message: "sync")
+    assert_nil result[:commit]
+    assert_match(/merge bases/, result[:reason])
+    assert_equal [], result[:conflicts]
+  end
+
+  def test_verify_sync_accepts_the_builders_own_commit
+    release, main = diverge({ ADR => "# ADR 30\n\nThe decision.\n\nrelease\n" },
+                            { ADR => "# ADR 30\n\nThe decision.\n\nmain\n" })
+    commit = repo.sync_merge(release, main, message: "sync")[:commit]
+    assert_nil repo.verify_sync(commit, release: release, main: main)
+  end
+
+  def test_verify_sync_refuses_a_commit_whose_tree_was_changed_by_hand
+    release, main = diverge({ "feature.txt" => "x\n" }, { "other.txt" => "y\n" })
+    built = repo.sync_merge(release, main, message: "sync")[:commit]
+    write("evil.txt", "not in either side\n")
+    git("add", "-A")
+    tampered_tree = git("write-tree")
+    forged = git("commit-tree", tampered_tree, "-p", release, "-p", main, "-m", "forged")
+    refute_equal git("rev-parse", "#{built}^{tree}"), git("rev-parse", "#{forged}^{tree}")
+    assert_match(/tree/, repo.verify_sync(forged, release: release, main: main))
+  end
+
+  def test_push_sync_writes_only_a_sync_branch
+    release, main = diverge({ "feature.txt" => "x\n" }, { "other.txt" => "y\n" })
+    sync = repo.sync_merge(release, main, message: "sync")[:commit]
+    assert_raises(ArgumentError) { repo.push_sync(sync, "release/1.9.0") }
+    assert_raises(ArgumentError) { repo.push_sync(sync, "main") }
+  end
+
+  def test_push_sync_refuses_a_sync_branch_that_moved_since_it_was_read
+    origin = Dir.mktmpdir
+    begin
+      Open3.capture3("git", "init", "-q", "--bare", origin)
+      git("remote", "add", "origin", origin)
+      release, main = diverge({ "feature.txt" => "x\n" }, { "other.txt" => "y\n" })
+      first = repo.sync_merge(release, main, message: "first")[:commit]
+      repo.push_sync(first, "sync/main-into-release-1.9.0")
+      git("switch", "-q", "--detach", first)
+      write("person.txt", "a person pushed here\n")
+      git("add", "-A")
+      git("commit", "-q", "-m", "person")
+      person = git("rev-parse", "HEAD")
+      git("push", "-q", "origin", "#{person}:refs/heads/sync/main-into-release-1.9.0")
+      newer = repo.sync_merge(release, main, message: "newer")[:commit]
+      assert_raises(RuntimeError) { repo.push_sync(newer, "sync/main-into-release-1.9.0", expected: first) }
+      assert_equal person, Open3.capture3("git", "rev-parse", "refs/heads/sync/main-into-release-1.9.0", chdir: origin)[0].strip
+    ensure
+      FileUtils.remove_entry(origin)
+    end
+  end
+
+  def test_verify_sync_refuses_reversed_parents
+    release, main = diverge({ "feature.txt" => "x\n" }, { "other.txt" => "y\n" })
+    reversed = repo.sync_merge(main, release, message: "sync")[:commit]
+    assert_match(/parents/, repo.verify_sync(reversed, release: release, main: main))
   end
 end

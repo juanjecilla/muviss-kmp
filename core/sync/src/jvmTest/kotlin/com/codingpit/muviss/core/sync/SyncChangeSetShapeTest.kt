@@ -5,6 +5,7 @@ package com.codingpit.muviss.core.sync
 import kotlinx.serialization.descriptors.elementNames
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertTrue
 
 /**
  * A tripwire, not a description.
@@ -33,10 +34,33 @@ class SyncChangeSetShapeTest {
     @Test
     fun `the change set covers exactly the user-owned tables`() {
         assertEquals(
-            listOf("collectionEntries", "episodeProgress", "mediaLists", "listEntries", "triageDecisions", "triageSnoozes", "episodePlays", "tasteProfileItems"),
+            listOf(
+                "collectionEntries",
+                "episodeProgress",
+                "mediaLists",
+                "listEntries",
+                "triageDecisions",
+                "triageSnoozes",
+                "episodePlays",
+                "tasteProfileItems",
+                "displayPreferences",
+                "mutedGenres",
+                "mutedGenreChoices",
+            ),
             SyncChangeSet.serializer().descriptor.elementNames.toList(),
             "adding a table to sync is a deliberate act — see ADR 0009's six touchpoints, and ADR 0015 for why the episode catalog is not one of them",
         )
+    }
+
+    /**
+     * #565: a library entry's genre ids are a wire change. Defaulted, so a pull from a server row written before the
+     * column decodes with no ids, and the push always sends the key so the server can keep what it has.
+     */
+    @Test
+    fun `a collection entry change carries the genre ids as a defaulted last field`() {
+        val descriptor = CollectionEntryChange.serializer().descriptor
+        assertEquals("genre_ids", descriptor.elementNames.last())
+        assertTrue(descriptor.isElementOptional(descriptor.getElementIndex("genre_ids")))
     }
 
     /**
@@ -51,6 +75,14 @@ class SyncChangeSetShapeTest {
                 "updated_at_epoch_ms", "deleted", "created_entry", "entry_added_at_epoch_ms", "ticked_episode_ids",
             ),
             TriageDecisionChange.serializer().descriptor.elementNames.toList(),
+        )
+    }
+
+    @Test
+    fun `an episode play change carries the rewatch mark and the merge flag`() {
+        assertEquals(
+            listOf("id", "episode_id", "media_id", "watched_at_epoch_ms", "updated_at_epoch_ms", "deleted", "rewatch", "merged", "removed_at_epoch_ms"),
+            EpisodePlayChange.serializer().descriptor.elementNames.toList(),
         )
     }
 }

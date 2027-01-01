@@ -13,10 +13,9 @@ import com.codingpit.muviss.models.MediaType
  * — recording a verdict clears any Snooze on it.
  *
  * Carries the whole card ([title]/[year]/[posterUrl]/[overview]) rather than
- * just an id, because the deck has to render it again on the due date and
- * `MetadataProvider` has no `summary(id)` to rehydrate it cheaply — only
- * `details(id)`, which for a show costs several requests. The cost is that
- * [overview] is frozen in whatever TMDB language was active at the time.
+ * just an id, so the deck can render it offline. When it comes due the card is
+ * brought up to date through `MetadataProvider.summary(id)` (#1137, see
+ * `DeckLoader.currentCards`); if that lookup fails the stored card is shown.
  *
  * [dueAtEpochDay] is an epoch DAY on the person's **local** calendar
  * (`localTodayEpochDay`), so a title comes back for the whole of its due date
@@ -45,6 +44,9 @@ data class TriageSnooze(
     )
 
     fun isDueBy(today: Long): Boolean = dueAtEpochDay <= today
+
+    /** This Snooze with its card replaced by [card]; the due date and the time it was snoozed stay as they were. */
+    fun withCard(card: MediaSummary): TriageSnooze = copy(title = card.title, year = card.year, posterUrl = card.posterUrl, overview = card.overview)
 
     companion object {
         fun of(summary: MediaSummary, nowEpochMs: Long, dueAtEpochDay: Long): TriageSnooze = TriageSnooze(

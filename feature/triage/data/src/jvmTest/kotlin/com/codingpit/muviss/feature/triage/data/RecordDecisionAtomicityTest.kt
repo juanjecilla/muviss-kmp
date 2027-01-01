@@ -63,8 +63,8 @@ class RecordDecisionAtomicityTest {
         driver = inMemoryDriver()
         database = MuvissDatabase(driver)
         // One thread for every database call and for the verdict's coroutine. SQLDelight keeps the open transaction per
-        // thread, so a cancellation that resumes on another thread can leave the transaction open (#1406). Pinning makes
-        // this test assert the rollback #1184 claims, not a thread migration it does not control.
+        // thread, so a cancellation that resumes on another thread can leave the transaction open (#1406). Pinning keeps
+        // this test on the rollback #1184 claims; the transaction seam itself now pins its body (see #1406).
         pinned = Executors.newSingleThreadExecutor { runnable -> Thread(runnable, "triage-atomicity-db") }.asCoroutineDispatcher()
         val dispatchers = ImmediateDispatchers(pinned)
         clock = FakeClock(NOW_EPOCH_MS)
@@ -174,8 +174,8 @@ class RecordDecisionAtomicityTest {
      * #1184: a cancellation that lands inside the verdict's transaction, after the entry and the claim are written, rolls
      * the whole verdict back. The suspension follows the viewing writes, the last thing before the transaction commits.
      *
-     * Runs on the pinned thread (see [setUp]). The thread-migration residual, where a cancelled body resumes elsewhere and
-     * the rollback is lost, is not covered here: it is tracked in #1406.
+     * Runs on the pinned thread (see [setUp]). The thread-migration case, where a cancelled body resumes elsewhere and
+     * the rollback is lost, is covered by `InTransactionThreadTest` in `:feature:progress:data` (#1406).
      */
     @Test
     fun a_cancellation_inside_the_transaction_rolls_back_the_entry_claim_and_viewings() = runBlocking {

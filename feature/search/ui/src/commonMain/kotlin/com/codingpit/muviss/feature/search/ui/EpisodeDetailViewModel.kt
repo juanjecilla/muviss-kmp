@@ -21,6 +21,7 @@ import com.codingpit.muviss.feature.search.ui.generated.resources.error_generic
 import com.codingpit.muviss.models.EpisodeDetails
 import com.codingpit.muviss.models.EpisodeId
 import com.codingpit.muviss.models.MediaDetails
+import com.codingpit.muviss.models.MetadataError
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -38,8 +39,11 @@ data class EpisodeDetailUiState(
     val plays: List<EpisodePlay> = emptyList(),
     /** [plays] as the person's local epoch day, in the same order, for the date text (#756). */
     val playDays: List<Long> = emptyList(),
-    /** False until the episode has aired: "Mark watched" is not offered for an episode that has not aired (ADR 0037). */
-    val aired: Boolean = true,
+    /**
+     * False until the episode has loaded and aired: "Mark watched" is not offered for an episode that has not aired (ADR 0037).
+     * It starts false, so a tick cannot be offered for an episode whose air date is not known yet.
+     */
+    val aired: Boolean = false,
     /**
      * Whether a tick can be written (ADR 0037). True for a saved or removed show, and for an absent one whose details
      * have loaded; false for an absent show whose details could not load, since a tick could not add it. Null while
@@ -47,6 +51,10 @@ data class EpisodeDetailUiState(
      * offers the tick.
      */
     val canLog: Boolean? = null,
+    /** True while the show's details are being loaded for the library check, so Retry is not tapped again meanwhile. */
+    val libraryRefreshing: Boolean = false,
+    /** True when the last show-details load failed for lack of a connection; any other failure is not an offline one. */
+    val libraryOffline: Boolean = false,
 ) {
     val playCount: Int get() = plays.size
     val seen: Boolean get() = plays.isNotEmpty()
@@ -116,10 +124,21 @@ class EpisodeDetailViewModel(
      */
     private suspend fun refreshLibrary() = refreshLock.withLock {
         val state = collectionApi.presence(episodeId.show).state
+        var failure: Throwable? = null
         if (state == LibraryState.ABSENT && showDetails == null) {
-            showDetails = loadShow(episodeId.show).getOrNull()
+            _state.update { it.copy(libraryRefreshing = true) }
+            try {
+                loadShow(episodeId.show).fold(onSuccess = { showDetails = it }, onFailure = { failure = it })
+            } finally {
+                _state.update { it.copy(libraryRefreshing = false) }
+            }
         }
-        _state.update { it.copy(canLog = state != LibraryState.ABSENT || showDetails != null) }
+        _state.update {
+            it.copy(
+                canLog = state != LibraryState.ABSENT || showDetails != null,
+                libraryOffline = failure is MetadataError.Offline,
+            )
+        }
     }
 
     /**
