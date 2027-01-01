@@ -1,7 +1,7 @@
 Muviss es un gestor privado para seguir películas y series. Marca los episodios según los ves y Muviss se ocupa del resto: qué tienes a medias, qué toca y qué está por llegar.
 
 SIGUE LO QUE VES
-• Busca cualquier película o serie, con carátulas, sinopsis, guía completa de episodios y dónde verla.
+• Busca cualquier película o serie, con carátulas, sinopsis, guía de episodios y dónde verla.
 • Toca un póster, un fondo o el fotograma de un episodio para verlo a pantalla completa: desliza entre imágenes del mismo tipo y pellizca o toca dos veces para ampliar.
 • Mira quién sale en una película o serie y quién la hizo. Abre a cualquier persona para ver su biografía y el resto de su trabajo, con los títulos que ya tienes marcados. Títulos y personas enlazan con IMDb, Wikipedia y TMDB si tienen ficha allí.
 • Marca episodios uno a uno, o una temporada entera ya emitida de golpe. Si marcas algo que aún no tienes, se añade a tu biblioteca. Abre cualquier episodio emitido para marcarlo como visto o apuntar un nuevo visionado: si la serie no está en tu biblioteca, se añade sola.
@@ -20,8 +20,8 @@ SABE QUÉ VIENE AHORA
 LLENA TU BIBLIOTECA EN UN MOMENTO
 • Repasa títulos y decide con un toque: no es para mí, más tarde, viéndola o al día. ¿Aún no lo sabes? Pospónlo y volverá cuando tú digas.
 • Importa tu historial desde Trakt, TV Time o un archivo CSV.
-• Descubre géneros, lo más popular y sugerencias según tus gustos. Géneros, lo popular y Para ti se abren sin conexión con lo último visto; Actualizar trae más sugerencias. Con conexión, En mis servicios muestra lo que hay en tus servicios.
-• Silencia los géneros que nunca ves. Entrevistas, noticias y telerrealidad no salen en las sugerencias por defecto; cámbialo al empezar o en Ajustes.
+• Descubre géneros, lo popular y Para ti: con menos de tres favoritos o bien valorados, suma géneros que te gustan. Géneros, lo popular y Para ti se abren sin conexión con lo último visto; Actualizar trae más. Con conexión, En mis servicios muestra lo que hay en ellos.
+• Silencia los géneros que nunca ves. Entrevistas, noticias y telerrealidad no salen en las sugerencias por defecto; cámbialo en un paso breve al empezar o en Ajustes.
 
 CONOCE TUS HÁBITOS
 • Horas vistas, episodios vistos, géneros favoritos y rachas.
@@ -30,7 +30,7 @@ CONOCE TUS HÁBITOS
 PRIVADO POR DISEÑO
 • Sin cuentas: ni registro ni inicio de sesión, nada vinculado a tu identidad.
 • Sin funciones sociales: sin muro, sin amigos, sin comentarios.
-• Sin anuncios ni analítica. Solo informes de errores anónimos y opcionales, desactivables en Ajustes.
+• Sin anuncios ni analítica. Solo informes de errores anónimos, desactivables en Ajustes.
 • Tu biblioteca vive en tu dispositivo y funciona sin conexión. Haz una copia en un archivo y restáurala en cualquier dispositivo.
 • Copia del dispositivo opcional: la copia de seguridad de tu teléfono lleva tu biblioteca a uno nuevo. Desactivada hasta que la actives al empezar o en Ajustes; Muviss nunca ve esa copia.
 

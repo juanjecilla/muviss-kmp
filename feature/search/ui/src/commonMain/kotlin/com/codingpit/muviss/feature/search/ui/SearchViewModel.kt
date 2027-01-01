@@ -15,19 +15,24 @@ import com.codingpit.muviss.feature.collection.api.CollectionSummary
 import com.codingpit.muviss.feature.collection.api.ForYouSeeding
 import com.codingpit.muviss.feature.search.domain.DiscoverFeed
 import com.codingpit.muviss.feature.search.domain.DiscoverMediaUseCase
+import com.codingpit.muviss.feature.search.domain.DiscoverRun
 import com.codingpit.muviss.feature.search.domain.DiscoverSnapshot
 import com.codingpit.muviss.feature.search.domain.ForYouAnswer
 import com.codingpit.muviss.feature.search.domain.GenresUseCase
 import com.codingpit.muviss.feature.search.domain.RecommendationsUseCase
 import com.codingpit.muviss.feature.search.domain.SearchMediaUseCase
+import com.codingpit.muviss.feature.search.domain.TasteForYou
 import com.codingpit.muviss.feature.search.ui.generated.resources.Res
 import com.codingpit.muviss.feature.search.ui.generated.resources.error_generic
 import com.codingpit.muviss.feature.settings.api.GenreMuting
 import com.codingpit.muviss.feature.settings.api.SettingsApi
 import com.codingpit.muviss.feature.settings.api.TasteChoices
 import com.codingpit.muviss.feature.settings.api.TasteItem
+import com.codingpit.muviss.feature.settings.api.TasteKind
+import com.codingpit.muviss.feature.settings.api.TasteProfileApi
 import com.codingpit.muviss.feature.triage.api.TriageApi
 import com.codingpit.muviss.models.Genre
+import com.codingpit.muviss.models.GenreKey
 import com.codingpit.muviss.models.MediaId
 import com.codingpit.muviss.models.MediaSummary
 import com.codingpit.muviss.models.MediaType
@@ -102,7 +107,7 @@ data class SearchUiState(
     val forYouLoading: Boolean = false,
     /** A Discover load is in flight: the first one (skeleton) or a refresh. Counted by [SearchViewModel] (#965). */
     val discoverBusy: Boolean = false,
-    /** A For you request is in flight, forced or not. Its own flag: the stored copy clears [forYouLoading] first (#965). */
+    /** A For you request is in flight, forced or not. Its own flag: a settled stored copy clears [forYouLoading] first (#965). */
     val forYouRequesting: Boolean = false,
     /** The skeleton's sweep runs (the in-app animations switch, #394). False draws a flat fill. */
     val animateSkeleton: Boolean = true,
@@ -143,6 +148,28 @@ data class SearchUiState(
     val refreshing: Boolean get() = discoverBusy || forYouRequesting
 }
 
+/** What the "For you" flow reads on each change: the library, the titles skipped or snoozed, the muted genres and the liked genres (#406). */
+private data class ForYouInputs(
+    val library: List<CollectionSummary>,
+    val decidedIds: Set<MediaId>,
+    val muted: MutedGenres,
+    val liked: List<GenreKey>,
+    /** The Discover Retry counter: a Retry asks again even when nothing else changed, so it is part of the inputs. */
+    val again: Int,
+)
+
+/**
+ * One list a For you run publishes. A [settled] one ends the row's placeholder ([SearchUiState.forYouLoading]); a
+ * pending one replaces the titles on screen, empty or not, and leaves the placeholder as it was (#406).
+ */
+private class ForYouEmission(val items: List<MediaSummary>, val settled: Boolean)
+
+/** A Taste Profile that is never filled: the default when none is given, so a test or a build without one has no taste picks. */
+private object NoTasteProfile : TasteProfileApi {
+    override fun observe(): Flow<List<TasteItem>> = flowOf(emptyList())
+    override suspend fun setLiked(item: TasteItem, liked: Boolean): Boolean = false
+}
+
 /**
  * Drives the search screen: a debounced, paged query; a discover browse
  * (genre chips + popularity carousels, plus a "For you" section seeded from
@@ -163,7 +190,14 @@ class SearchViewModel(
     animateSkeleton: Flow<Boolean> = flowOf(true),
     /** The Taste Profile's items; its services narrow "On my services" (#1136). */
     tasteItems: Flow<List<TasteItem>> = flowOf(emptyList()),
+    /** The Taste Profile (#406): its liked genres add taste picks to "For you" when the library has few seeds. */
+    taste: TasteProfileApi = NoTasteProfile,
 ) : ViewModel() {
+
+    /** The liked genres as Muted Genre keys: the only part of the profile "For you" reads. Re-emits on every change. */
+    private val likedGenres: Flow<List<GenreKey>> = taste.observe()
+        .map { items -> items.filter { it.kind == TasteKind.GENRE }.mapNotNull { TasteForYou.genreKeyOf(it.value) } }
+        .distinctUntilChanged()
 
     private val _state = MutableStateFlow(SearchUiState())
     val state: StateFlow<SearchUiState> = _state.asStateFlow()
@@ -207,8 +241,27 @@ class SearchViewModel(
     private var forYouRetries = 0
     private var forYouRetriesAnswered = 0
 
+    /** Retries answered by the taste picks, settled only after they return (#974): a cancelled run leaves its Retry for the next. */
+    private var tasteRetriesAnswered = 0
+
     /** The seeds whose last For you request failed. Owed until they answer, whatever the age of their copy (#924). */
     private var forYouOwed: Set<MediaId> = emptySet()
+
+    /**
+     * The liked genres whose last taste request failed. Like [forYouOwed] they are owed until they answer, whatever the
+     * age of their stored page, so a failed Refresh inside the TTL is still asked again; and they earn a silent retry on
+     * reconnection, with no banner: the picks are an addition, and offline they must not look like an error (#406).
+     */
+    private var forYouTasteOwed: Set<GenreKey> = emptySet()
+
+    /**
+     * The liked genres the current inputs ask for ([TasteForYou.genresToAsk]). A genre's debt outlives a run that skips
+     * it (the seed budget left no room), but only an eligible genre's debt earns a reconnection retry (#406).
+     */
+    private var tasteEligible: Set<GenreKey> = emptySet()
+
+    /** A seed or eligible genre is still owed, so a reconnection asks For you again (#924, #406). */
+    private fun forYouOwes(): Boolean = forYouOwed.any { it in lastForYouSeeds } || forYouTasteOwed.any { it in tasteEligible }
 
     /**
      * Discover's last refresh failed where the person must be told: it was past its TTL, or the person asked for it,
@@ -334,21 +387,32 @@ class SearchViewModel(
             triageApi.observeDecidedIds(),
             triageApi.observeSnoozedIds(),
             settings.observeMuting().map { it.effective }.distinctUntilChanged(),
-            forYouAgain,
-        ) { library, decided, snoozed, muted, _ -> Triple(library, decided + snoozed, muted) }
+            // The liked genres (#406) ride with the forYouAgain trigger: combine takes five flows, and both only re-run the section.
+            combine(likedGenres, forYouAgain) { liked, again -> liked to again },
+        ) { library, decided, snoozed, muted, (liked, again) ->
+            // The liked genres only matter while the library is thin: with enough seeds a liked-only change must not restart
+            // the run, which would re-ask the seeds (#406).
+            val picksCanMatter = ForYouSeeding.selectSeeds(library).size < TasteForYou.MIN_SEEDS
+            ForYouInputs(library, decided + snoozed, muted, if (picksCanMatter) liked else emptyList(), again)
+        }
+            // Equal inputs (a liked change that cannot affect the list) do not restart the run. The Retry counter is an input, so a Retry still does.
+            .distinctUntilChanged()
             // The flag is set here, before flatMapLatest starts the request, and cleared only by its emission. A
             // cancelled request (a newer library) never clears it, so the skeleton stays up until the live one answers.
-            .onEach { (library, _, _) ->
-                val seeds = ForYouSeeding.selectSeeds(library)
-                val seeded = seeds.isNotEmpty()
+            .onEach { inputs ->
+                val seeds = ForYouSeeding.selectSeeds(inputs.library)
+                // A profile with too few seeds has taste picks to wait for, so the row is a placeholder too (#406).
+                val tasteGenres = TasteForYou.genresToAsk(seeds.size, inputs.liked)
+                tasteEligible = tasteGenres.toSet()
+                val seeded = seeds.isNotEmpty() || tasteGenres.isNotEmpty()
                 // A different seed set must not keep the previous set's titles on screen while its own copy or
                 // request is pending (#785). The same set (a mute or an unrelated library change) keeps them.
                 val changed = seeds != lastForYouSeeds
                 lastForYouSeeds = seeds
                 _state.update { it.copy(hasForYouSeeds = seeded, forYouLoading = seeded, forYou = if (changed) emptyList() else it.forYou) }
             }
-            .flatMapLatest { (library, decided, muted) -> forYouFlow(library, decided, muted) }
-            .onEach { forYou -> _state.update { it.copy(forYou = forYou, forYouLoading = false) } }
+            .flatMapLatest { inputs -> forYouFlow(inputs) }
+            .onEach { e -> _state.update { it.copy(forYou = e.items, forYouLoading = if (e.settled) false else it.forYouLoading) } }
             .launchInReporting(viewModelScope)
         animateSkeleton
             .onEach { animate -> _state.update { it.copy(animateSkeleton = animate) } }
@@ -377,7 +441,7 @@ class SearchViewModel(
                 val browseReloaded = _state.value.mode == SearchMode.SERVICE_BROWSE && !searchPending()
                 if (showsFailure() && !browseReloaded) reload() else reconnectedBeforeFailure = true
                 // A seed still owed (its request failed) is asked again now, whatever its copy's age (#924).
-                if (forYouOwed.isNotEmpty()) forYouAgain.update { it + 1 }
+                if (forYouOwes()) forYouAgain.update { it + 1 }
             }
             .launchInReporting(viewModelScope)
         // A reconnection can land while a request is still in flight and fail
@@ -932,44 +996,95 @@ class SearchViewModel(
      * every emission, so a title saved, skipped or snoozed meanwhile never returns
      * from the copy, and a mute change re-filters the same stored answers.
      */
-    private fun forYouFlow(library: List<CollectionSummary>, decidedIds: Set<MediaId>, muted: MutedGenres): Flow<List<MediaSummary>> = flow {
+    private fun forYouFlow(inputs: ForYouInputs): Flow<ForYouEmission> = flow {
         forYouRequests++
         publishInFlight()
         try {
-            emitForYou(library, decidedIds, muted)
+            emitForYou(inputs)
         } finally {
             forYouRequests--
             publishInFlight()
         }
     }
 
-    private suspend fun FlowCollector<List<MediaSummary>>.emitForYou(library: List<CollectionSummary>, decidedIds: Set<MediaId>, muted: MutedGenres) {
+    /**
+     * One For you run (#406, #785, #924, #974). What it publishes, in order, by case. *Pending* replaces the titles on
+     * screen, empty or not, and keeps the placeholder; *settled* ends it. Every list is filtered against the library, the
+     * decided titles and the muted genres when it is published, so an excluded title never survives a pending emission.
+     *
+     * | Seeds | Genres to ask | 1. copy on hand                                    | 2. seeds answered | 3. genres answered |
+     * |-------|---------------|----------------------------------------------------|-------------------|--------------------|
+     * | 0     | none          | -                                                  | -                 | settled `[]`       |
+     * | 0     | some          | pending: the stored genre pages, any age, or `[]`  | -                 | settled            |
+     * | 1+    | none          | settled, when a seed copy exists                   | pending           | settled            |
+     * | 1+    | some          | pending, when a seed copy or a genre page exists   | pending           | settled            |
+     *
+     * A seedless run always publishes its step 1, empty or not. A seeded run with no copy at all publishes nothing at step
+     * 1: a new seed set was already cleared by the inputs' `onEach`, and the same set keeps its titles until an answer
+     * lands. A cancelled run (newer inputs) publishes nothing more.
+     *
+     * The debts. A seed debt is written only once its requests have returned, so a cancelled run leaves it alone. A taste
+     * debt gains each genre as its request fails (#406), so a cancelled run keeps the failures it had already seen; it
+     * loses a genre only when a run over that genre completes:
+     *
+     * | Debt               | After a run over its seeds or genres                    | A run with none | Earns a reconnection retry while |
+     * |--------------------|---------------------------------------------------------|-----------------|----------------------------------|
+     * | [forYouOwed]       | `(owed - seeds) + failed` on return; a Retry asks all   | unchanged       | owed and a current seed          |
+     * | [forYouTasteOwed]  | `+ genre` as each fails; `- genre` as each succeeds; `(owed - genres) + failed` on return | unchanged | owed and in [tasteEligible] |
+     *
+     * A key the seed budget skips keeps its debt, so when it comes back it is asked whatever its copy's age; and a key no
+     * longer eligible never earns a run, so a library with [TasteForYou.MIN_SEEDS] seeds gains no extra request.
+     */
+    private suspend fun FlowCollector<ForYouEmission>.emitForYou(inputs: ForYouInputs) {
+        val library = inputs.library
+        val decidedIds = inputs.decidedIds
+        val muted = inputs.muted
+        val liked = inputs.liked
         val seeds = ForYouSeeding.selectSeeds(library)
-        if (seeds.isEmpty()) {
-            forYouOwed = emptySet()
-            forYouRetriesAnswered = forYouRetries
-            forYouBanner = false
-            publishBanner()
-            emit(emptyList())
-            return
-        }
+        // Taste picks fill the room the library leaves under TasteForYou.MIN_SEEDS (#406). With enough seeds, or no liked genre, none are asked.
+        val picksToAsk = TasteForYou.genresToAsk(seeds.size, liked)
         val excluded = library.mapTo(mutableSetOf()) { it.mediaId } + decidedIds
-        fun shown(answers: List<ForYouAnswer>): List<MediaSummary> = ForYouSeeding.mergeAndExclude(answers.map { it.items }, excluded).filterNot(muted::hides)
+        fun shown(answers: List<ForYouAnswer>, picks: List<MediaSummary>): List<MediaSummary> = ForYouSeeding.mergeAndExclude(answers.map { it.items } + listOf(picks), excluded).filterNot(muted::hides)
 
-        // Everything the run reads before it suspends: the Retry it answers, the seeds it owes, and the reconnections so
-        // far. The language and the erase count are captured with the run itself (#965).
+        // Everything the run reads before it suspends: the Retry it answers, and the reconnections so far. The seeds and the
+        // taste picks each settle their own Retry: a seed answer must not be held back by a slow taste request, and a
+        // cancelled run keeps the Retry its taste request had not yet answered (#974).
         val retries = forYouRetries
         val forced = retries > forYouRetriesAnswered
+        val tasteForced = retries > tasteRetriesAnswered
         val reconnectsAtStart = reconnections
-        val mustAsk = if (forced) seeds.toSet() else forYouOwed.intersect(seeds)
+
+        if (seeds.isEmpty()) {
+            // No seed to ask about: the library's own answers are none, so only the taste picks (if any) can show. No
+            // seed request means no failure to report, so the banner is cleared as it was for an empty library. A seed
+            // debt is left as it is: nothing answered it (see the table).
+            forYouRetriesAnswered = retries
+            forYouBanner = false
+            publishBanner()
+            if (picksToAsk.isEmpty()) {
+                tasteRetriesAnswered = retries
+                emit(ForYouEmission(emptyList(), settled = true))
+                return
+            }
+            // The stored taste pages show first; the fresh ones replace them when their requests settle.
+            val run = discoverFeed.startRun()
+            emit(ForYouEmission(shown(emptyList(), discoverFeed.storedTastePicks(run, picksToAsk)), settled = false))
+            emitTastePicks(TasteAsk(run, picksToAsk, muted, tasteForced, retries, reconnectsAtStart)) { picks -> shown(emptyList(), picks) }
+            return
+        }
+
+        val mustAsk = if (forced) seeds.toSet() else forYouOwed.intersect(seeds.toSet())
         val run = discoverFeed.startForYou(seeds, mustAsk)
         val stored = discoverFeed.forYouStored(run)
-        if (stored != null) emit(shown(stored))
+        val cachedPicks = discoverFeed.storedTastePicks(run.run, picksToAsk)
+        // The copy on hand shows at once: the saved answers, and the saved taste pages whether or not a recommendation copy
+        // exists. It ends the placeholder only when no taste request is to come (#965); otherwise an empty copy would.
+        if (stored != null || cachedPicks.isNotEmpty()) emit(ForYouEmission(shown(stored.orEmpty(), cachedPicks), settled = picksToAsk.isEmpty()))
         val refresh = discoverFeed.refreshForYou(run, stored) { seed -> recommendationsUseCase(seed, fresh = true) }
-        // Settled only when the run returns. A run cancelled by a newer library keeps the Retry and the owed seeds it was
-        // given, so the next run still asks for them.
+        // Settled when the seed answers return, so a held or cancelled run leaves the seed marks alone. A cancelled run keeps
+        // the seeds it owes, so the next one still asks for them; a seed this run did not include keeps its debt.
         forYouRetriesAnswered = retries
-        forYouOwed = refresh.failed
+        forYouOwed = (forYouOwed - seeds.toSet()) + refresh.failed
         // Written only once the run has answered, so a held or cancelled run leaves the mark alone (#974). A forced request
         // says so when it failed, even inside the TTL. An automatic failure keeps what the person was told; a request that
         // answers in full clears the mark, and a run that asked nothing changes nothing.
@@ -979,9 +1094,45 @@ class SearchViewModel(
             else -> forYouBanner
         }
         publishBanner()
-        emit(shown(refresh.answers))
-        // A reconnection that landed while the request was in flight found it still failing: ask once more, as Discover does (#249, #924).
-        if (forYouOwed.isNotEmpty() && reconnections != reconnectsAtStart) forYouAgain.update { it + 1 }
+        // The library's answers are ready now, beside the stored taste pages already on screen; the fresh taste picks
+        // replace those when their requests settle (#406).
+        emit(ForYouEmission(shown(refresh.answers, cachedPicks), settled = false))
+        emitTastePicks(TasteAsk(run.run, picksToAsk, muted, tasteForced, retries, reconnectsAtStart)) { picks -> shown(refresh.answers, picks) }
+    }
+
+    /** What one For you run asks of the taste picks (#406), and what it read when it started: its Retry and the reconnections. */
+    private class TasteAsk(
+        val run: DiscoverRun,
+        val genres: List<GenreKey>,
+        val muted: MutedGenres,
+        val forced: Boolean,
+        val retries: Int,
+        val reconnectsAtStart: Int,
+    )
+
+    /**
+     * Asks for the taste picks and emits the settled list, the same way whether or not the library has seeds (#406). A
+     * genre still owed by an earlier failure is asked whatever its page's age, and each settles its own mark only once
+     * the requests return, so a cancelled run keeps them; a genre this run did not ask keeps its debt. A failure is owed as
+     * soon as its request fails, so a run cancelled by a later genre's request still leaves it owed, and a genre's debt is
+     * cleared as soon as its own request answers, so a cancelled run never asks again for a genre it already has. A reconnection
+     * that landed while a request was in flight found it still failing: the run asks once more, as Discover does (#249, #924).
+     */
+    private suspend fun FlowCollector<ForYouEmission>.emitTastePicks(ask: TasteAsk, shown: (List<MediaSummary>) -> List<MediaSummary>) {
+        val asked = ask.genres.toSet()
+        val taste = discoverFeed.tastePicks(
+            ask.run,
+            ask.genres,
+            ask.muted,
+            ask.forced,
+            mustAsk = forYouTasteOwed.intersect(asked),
+            onFailure = { genre -> forYouTasteOwed = forYouTasteOwed + genre },
+            onSuccess = { genre -> forYouTasteOwed = forYouTasteOwed - genre },
+        )
+        tasteRetriesAnswered = ask.retries
+        forYouTasteOwed = (forYouTasteOwed - asked) + taste.failed
+        emit(ForYouEmission(shown(taste.picks), settled = true))
+        if (forYouOwes() && reconnections != ask.reconnectsAtStart) forYouAgain.update { it + 1 }
     }
 
     private companion object {
