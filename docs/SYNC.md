@@ -892,7 +892,15 @@ The client half lives in `:core:sync` and `:core:billing`, joined in
   against a server with no `entitlement` row, which renews once per cycle.
 - **One account per cycle.** A cycle stops, before an owner check, a discard,
   a merge or a push, if a renewal hands it another account's session (a
-  sign-in landed meanwhile). `resolveAccountChange` and `deleteAccount` are
+  sign-in landed meanwhile). Between those checks, every push chunk and pull
+  page is bound to the cycle's account by the backend itself (`pushAs`,
+  `pullAs`, `pushDisplayPreferencesAs`): each request, and its 401 retry, is
+  sent only while the session is still that account's, and otherwise fails with
+  `SyncAccountMovedException` unsent. A sign-in between two chunks or two pages
+  therefore sends no row to the new account and reads none of its rows; the
+  cycle answers `AccountChanged`, the rows not yet sent stay dirty, and no
+  cursor moves (#1313, `SyncPushAccountPinTest`). Co-watch's transport is not
+  bound yet (#1415). `resolveAccountChange` and `deleteAccount` are
   bound to the account signed in when they are called: if another one signs in
   before they run, they apply nothing and answer `AccountChanged`.
 - **A refused push.** The backend turns a push answered 403 + `42501` into
