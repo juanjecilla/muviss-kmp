@@ -1,11 +1,13 @@
 package com.codingpit.muviss.feature.progress.data
 
+import app.cash.sqldelight.Transacter
 import app.cash.sqldelight.db.QueryResult
 import app.cash.sqldelight.db.SqlCursor
 import app.cash.sqldelight.db.SqlDriver
 import app.cash.sqldelight.db.SqlPreparedStatement
 import com.codingpit.muviss.core.common.DefaultAppDispatchers
 import com.codingpit.muviss.core.common.widget.NoOpWidgetRefresher
+import com.codingpit.muviss.core.common.widget.WidgetRefresher
 import com.codingpit.muviss.core.database.MuvissDatabase
 import com.codingpit.muviss.core.testing.FakeClock
 import com.codingpit.muviss.core.testing.inMemoryDatabase
@@ -20,13 +22,16 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
-import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.CoroutineContext
+import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 /**
@@ -49,7 +54,13 @@ class InTransactionThreadTest {
         }
     }
 
-    private val database = inMemoryDatabase()
+    private val ioPool = thread("io")
+
+    /** Threads a transaction ended on that did not begin it, and how many ended at all (SQLDelight's #1406 invariant). */
+    private val endedElsewhere = ConcurrentLinkedQueue<String>()
+    private val endings = AtomicInteger()
+
+    private val database = MuvissDatabase(inMemoryDriver { EndingThreadCheckingDriver(it, endedElsewhere, endings) })
     private val repository = SqlDelightProgressRepository(
         database.episodeProgressQueries,
         database.episodePlayQueries,
@@ -73,12 +84,16 @@ class InTransactionThreadTest {
             }
         }
         withTimeout(TIMEOUT_MS) { entered.await() }
+        // `home` is single-threaded. This no-op runs only after the body suspends and releases the thread.
+        withContext(home) {}
 
         migrate = true
         job.cancelAndJoin()
         migrate = false
 
         assertEquals(0, database.episodeProgressQueries.selectAll().executeAsList().size, "the cancelled body's tick survived")
+        assertTrue(endings.get() > 0, "no transaction end was observed, so the thread check proved nothing")
+        assertEquals(emptyList(), endedElsewhere.toList(), "a transaction ended on a thread other than the one that began it")
     }
 
     /**
@@ -90,6 +105,7 @@ class InTransactionThreadTest {
         val entered = CompletableDeferred<Unit>()
         val release = CompletableDeferred<Unit>()
         val secondStarted = CompletableDeferred<Unit>()
+        val secondAttempting = CompletableDeferred<Unit>()
 
         val first = launch(switching) {
             runCatching {
@@ -104,17 +120,56 @@ class InTransactionThreadTest {
         withTimeout(TIMEOUT_MS) { entered.await() }
 
         val second = launch(switching) {
+            secondAttempting.complete(Unit)
             repository.inTransaction {
                 secondStarted.complete(Unit)
                 repository.setSeen(ep2, seen = true)
             }
         }
-        withTimeoutOrNull(SHORT_WAIT_MS) { secondStarted.await() }
+        // The checkpoint: the second transaction has reached its entry point. Its body cannot run until the first
+        // transaction lets go of the lock, so draining `home` a few times gives it every turn it needs to get there.
+        withTimeout(TIMEOUT_MS) { secondAttempting.await() }
+        repeat(SETTLE_TURNS) { withContext(home) {} }
+        assertFalse(secondStarted.isCompleted, "the second transaction's body entered before the first one released")
         release.complete(Unit)
         joinAll(first, second)
 
         val seen = database.episodeProgressQueries.selectAll().executeAsList().filter { it.seen }.map { EpisodeId.parse(it.episodeId) }
         assertEquals(listOf(ep2), seen, "the second transaction's tick was lost with the first one's rollback")
+    }
+
+    /**
+     * A caller cancelled after the commit but before the transaction hands control back to `io` must still have the
+     * widgets refreshed (review of #1418). The hop is held open here: the body commits on the transaction thread, the
+     * hand-back to `io` is parked, the job is cancelled, and only then is the hand-back let through.
+     */
+    @Test
+    fun a_cancel_between_the_commit_and_the_hop_back_still_refreshes_the_widgets() = runBlocking {
+        val hopBack = CompletableDeferred<Runnable>()
+        val io = object : CoroutineDispatcher() {
+            override fun dispatch(context: CoroutineContext, block: Runnable) {
+                if (Thread.currentThread().name.startsWith("in-transaction-home")) hopBack.complete(block) else ioPool.dispatch(context, block)
+            }
+        }
+        val refreshes = AtomicInteger()
+        val refreshing = SqlDelightProgressRepository(
+            database.episodeProgressQueries,
+            database.episodePlayQueries,
+            DefaultAppDispatchers(platformIo = io, transactionThread = home),
+            FakeClock(NOW_EPOCH_MS),
+            WidgetRefresher { refreshes.incrementAndGet() },
+        )
+
+        val job = launch {
+            refreshing.inTransaction { refreshing.setSeen(ep1, seen = true) }
+        }
+        val parked = withTimeout(TIMEOUT_MS) { hopBack.await() }
+        job.cancel()
+        ioPool.dispatch(EmptyCoroutineContext, parked)
+        job.join()
+
+        assertEquals(listOf(ep1), database.episodeProgressQueries.selectAll().executeAsList().filter { it.seen }.map { EpisodeId.parse(it.episodeId) }, "the write did not commit")
+        assertEquals(1, refreshes.get(), "the committed write was not refreshed after a cancel in the hop back")
     }
 
     /**
@@ -149,6 +204,28 @@ class InTransactionThreadTest {
         assertTrue(offThread.isEmpty(), "statements ran off the transaction thread: $offThread")
     }
 
+    /**
+     * Checks that every transaction ends on the thread that began it. The in-memory JDBC driver does not enforce that
+     * itself, so the pinning is only observable here: a rollback or commit hook runs on the thread ending the transaction.
+     */
+    private class EndingThreadCheckingDriver(
+        private val delegate: SqlDriver,
+        private val mismatches: ConcurrentLinkedQueue<String>,
+        private val endings: AtomicInteger,
+    ) : SqlDriver by delegate {
+        override fun newTransaction(): QueryResult<Transacter.Transaction> {
+            val began = Thread.currentThread()
+            val transaction = delegate.newTransaction().value
+            val check = {
+                endings.incrementAndGet()
+                if (Thread.currentThread() !== began) mismatches.add("began on ${began.name}, ended on ${Thread.currentThread().name}")
+            }
+            transaction.afterCommit(check)
+            transaction.afterRollback(check)
+            return QueryResult.Value(transaction)
+        }
+    }
+
     /** Records the thread of each statement while [recording] is set. */
     private class ThreadRecordingDriver(private val delegate: SqlDriver, private val threads: ConcurrentLinkedQueue<String>) : SqlDriver by delegate {
         @Volatile
@@ -173,7 +250,7 @@ class InTransactionThreadTest {
 
     private companion object {
         const val TIMEOUT_MS = 10_000L
-        const val SHORT_WAIT_MS = 200L
+        const val SETTLE_TURNS = 5
         const val NOW_EPOCH_MS = 1_700_000_000_000L
 
         fun thread(name: String) = Executors.newSingleThreadExecutor { Thread(it, "in-transaction-$name").apply { isDaemon = true } }

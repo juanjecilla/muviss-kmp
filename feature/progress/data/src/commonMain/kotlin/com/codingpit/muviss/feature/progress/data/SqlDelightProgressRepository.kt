@@ -20,9 +20,11 @@ import com.codingpit.muviss.feature.progress.domain.ProgressRepository
 import com.codingpit.muviss.feature.progress.domain.snapshotCount
 import com.codingpit.muviss.models.EpisodeId
 import com.codingpit.muviss.models.MediaId
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.coroutineContext
 import com.codingpit.muviss.core.database.EpisodeProgress as EpisodeProgressRow
 
 /**
@@ -199,13 +201,30 @@ class SqlDelightProgressRepository(
      */
     private suspend fun <T> mutate(block: suspend () -> T): T = widgetRefresher.refreshingAfter(dispatchers.io, block)
 
-    /** The write is one transaction; the refresh is made by [mutate] after it commits, not by the writes inside it (#1375). */
-    override suspend fun <T> inTransaction(block: suspend () -> T): T = mutate {
-        val transaction: suspend () -> T = { queries.transactionWithResult { withContext(OpenTransaction()) { block() } } }
-        // Pinned to one thread, so a cancellation that resumes the body cannot end the transaction on another one (#1406).
-        // Not `?:`: a body may legitimately return null, and the fallback would then run it a second time.
-        val pinned = dispatchers.transactions
-        if (pinned == null) transaction() else pinned.runInTransaction(transaction)
+    /**
+     * The write is one transaction; the refresh is made once, after it commits, not by the writes inside it (#1375).
+     *
+     * The refresh is keyed on [committed], not on this call returning: the pinned transaction hands control back to
+     * `io` after the commit, and a cancellation in that hop throws out of the call with the write already committed.
+     * A refresh that followed the return would be skipped there and the widgets would stay stale. A rollback never sets
+     * [committed], so it still refreshes nothing. Nested inside another [OpenTransaction], the outer owner refreshes.
+     */
+    override suspend fun <T> inTransaction(block: suspend () -> T): T = withContext(dispatchers.io) {
+        // Written on the transaction thread and read here after the hop back, which is a dispatch and so orders the two.
+        var committed = false
+        try {
+            val transaction: suspend () -> T = {
+                queries.transactionWithResult { withContext(OpenTransaction()) { block() } }.also { committed = true }
+            }
+            // Pinned to one thread, so a cancellation that resumes the body cannot end the transaction on another one (#1406).
+            // Not `?:`: a body may legitimately return null, and the fallback would then run it a second time.
+            val pinned = dispatchers.transactions
+            if (pinned == null) transaction() else pinned.runInTransaction(transaction)
+        } finally {
+            if (committed && coroutineContext[OpenTransaction] == null) {
+                withContext(NonCancellable) { widgetRefresher.refresh() }
+            }
+        }
     }
 
     /**
