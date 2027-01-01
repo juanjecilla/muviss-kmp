@@ -130,7 +130,11 @@ class StripGeneratedChecksumsTest(unittest.TestCase):
             '            </sha256>',
         )
         self.assertIn("also-trust", text)
-        self.assertNotIn("also-trust", self.run_script(text))
+        out = self.run_script(text)
+        self.assertNotIn("also-trust", out)
+        # The generated checksum itself goes (not just its child's text), and the hand-verified one stays.
+        self.assertNotIn(f'value="{"d" * 64}"', out)
+        self.assertIn(f'<sha256 value="{"e" * 64}" origin="Hand-verified"/>', out)
 
     def test_leaves_the_verification_policy_alone(self):
         text = self.run_script(FIXTURE)

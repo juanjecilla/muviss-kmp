@@ -321,10 +321,11 @@ def check(metadata_path, toml_path, prune=False, pins_path=PINS):
     return 1 if problems else 0
 
 
-def versions_of(tool, path=PINS):
+def versions_of(tool, path=None):
     """The versions the pins file lists for `tool` (`group:name`), sorted. Same reader as `check`, so a
-    `#note` or a CRLF line reads the same way for update-verification.sh as for this check."""
-    _, tools = read_pins(path)
+    `#note` or a CRLF line reads the same way for update-verification.sh as for this check. `PINS` is
+    resolved at call time, not bound as a default, so a redirected PINS reaches this reader too."""
+    _, tools = read_pins(PINS if path is None else path)
     return sorted(tools.get(tool, ()))
 
 

@@ -342,12 +342,13 @@ class CheckHandVerifiedTest(unittest.TestCase):
         self.assertEqual([], checker.versions_of("com.github.webassembly:absent", path))
 
     def test_the_cli_prints_the_shared_reader_versions_one_per_line(self):
-        path = self.write("pins.txt", "kotlin 2.4.21\r\ncom.github.webassembly:binaryen 130#note\r\n")
+        # 129 is not the repository pin (130), so the output proves the fixture was read, not the real file.
+        path = self.write("pins.txt", "kotlin 2.4.21\r\ncom.github.webassembly:binaryen 129#note\r\n")
         out = io.StringIO()
         with unittest.mock.patch.object(checker, "PINS", path), contextlib.redirect_stdout(out):
             code = checker.main(["--versions", "com.github.webassembly:binaryen"])
         self.assertEqual(0, code)
-        self.assertEqual("130\n", out.getvalue())
+        self.assertEqual("129\n", out.getvalue())
 
     def test_update_verification_reads_the_pins_through_the_checker(self):
         # Guards the shell side (#1421 review): the binaryen loop must take its versions from the checker's
