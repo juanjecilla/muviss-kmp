@@ -51,6 +51,7 @@ object TasteCatalog {
 
     val formats: List<TasteItem> get() = TasteChoices.formats
     val services: List<TasteItem> get() = TasteChoices.services
+    fun servicesFor(region: String): List<TasteItem> = TasteChoices.servicesFor(region)
     val languages: List<TasteItem> get() = TasteChoices.languages
 }
 

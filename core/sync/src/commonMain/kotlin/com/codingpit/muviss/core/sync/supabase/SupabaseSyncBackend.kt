@@ -2,14 +2,18 @@ package com.codingpit.muviss.core.sync.supabase
 
 import com.codingpit.muviss.core.common.AppClock
 import com.codingpit.muviss.core.sync.CollectionEntryChange
+import com.codingpit.muviss.core.sync.DisplayPreferencesChange
 import com.codingpit.muviss.core.sync.EpisodePlayChange
 import com.codingpit.muviss.core.sync.EpisodeProgressChange
 import com.codingpit.muviss.core.sync.ListEntryChange
 import com.codingpit.muviss.core.sync.MediaListChange
+import com.codingpit.muviss.core.sync.MutedGenreChange
+import com.codingpit.muviss.core.sync.MutedGenreChoiceChange
 import com.codingpit.muviss.core.sync.OAuthProvider
 import com.codingpit.muviss.core.sync.PULL_PAGE_ROWS
 import com.codingpit.muviss.core.sync.PUSH_CHUNK_ROWS
 import com.codingpit.muviss.core.sync.ServerEntitlement
+import com.codingpit.muviss.core.sync.SyncAccountMovedException
 import com.codingpit.muviss.core.sync.SyncBackend
 import com.codingpit.muviss.core.sync.SyncBackendId
 import com.codingpit.muviss.core.sync.SyncChangeSet
@@ -19,6 +23,7 @@ import com.codingpit.muviss.core.sync.SyncSession
 import com.codingpit.muviss.core.sync.SyncSessionExpiredException
 import com.codingpit.muviss.core.sync.SyncSessionStore
 import com.codingpit.muviss.core.sync.SyncTable
+import com.codingpit.muviss.core.sync.SyncTableMissingException
 import com.codingpit.muviss.core.sync.SyncWriteRefusedException
 import com.codingpit.muviss.core.sync.TasteProfileItemChange
 import com.codingpit.muviss.core.sync.TriageDecisionChange
@@ -144,15 +149,69 @@ internal class SupabaseSyncBackend(
      * retrying the whole push after a 401 on chunk seven would re-send the six
      * that already landed.
      */
-    override suspend fun push(changes: SyncChangeSet): Result<Unit> = runCatching {
-        pushRows(TABLE_COLLECTION_ENTRY, changes.collectionEntries, CollectionEntryChange.serializer())
-        pushRows(TABLE_EPISODE_PROGRESS, changes.episodeProgress, EpisodeProgressChange.serializer())
-        pushRows(TABLE_MEDIA_LIST, changes.mediaLists, MediaListChange.serializer())
-        pushRows(TABLE_LIST_ENTRY, changes.listEntries, ListEntryChange.serializer())
-        pushRows(TABLE_TRIAGE_DECISION, changes.triageDecisions, TriageDecisionChange.serializer())
-        pushRows(TABLE_TRIAGE_SNOOZE, changes.triageSnoozes, TriageSnoozeChange.serializer())
-        pushRows(TABLE_EPISODE_PLAY, changes.episodePlays, EpisodePlayChange.serializer())
-        pushRows(TABLE_TASTE_PROFILE, changes.tasteProfileItems, TasteProfileItemChange.serializer())
+    override suspend fun push(changes: SyncChangeSet): Result<Unit> = push(changes, account = null)
+
+    override suspend fun pushAs(accountId: String, changes: SyncChangeSet): Result<Unit> = push(changes, account = accountId)
+
+    /** [account] null sends with whatever session is stored, as [push] always has; otherwise only with that account's. */
+    private suspend fun push(changes: SyncChangeSet, account: String?): Result<Unit> = runCatching {
+        pushRows(TABLE_COLLECTION_ENTRY, changes.collectionEntries, CollectionEntryChange.serializer(), account)
+        pushRows(TABLE_EPISODE_PROGRESS, changes.episodeProgress, EpisodeProgressChange.serializer(), account)
+        pushRows(TABLE_MEDIA_LIST, changes.mediaLists, MediaListChange.serializer(), account)
+        pushRows(TABLE_LIST_ENTRY, changes.listEntries, ListEntryChange.serializer(), account)
+        pushRows(TABLE_TRIAGE_DECISION, changes.triageDecisions, TriageDecisionChange.serializer(), account)
+        pushRows(TABLE_TRIAGE_SNOOZE, changes.triageSnoozes, TriageSnoozeChange.serializer(), account)
+        pushRows(TABLE_EPISODE_PLAY, changes.episodePlays, EpisodePlayChange.serializer(), account)
+        pushRows(TABLE_TASTE_PROFILE, changes.tasteProfileItems, TasteProfileItemChange.serializer(), account)
+        // The marker before its decisions, parent first. Both are ordinary last-write-wins rows (ADR 0036, #644).
+        // A project whose migrations stop before their tables defers them (SyncTableMissingException), as the pull reads them empty.
+        deferUnlessPresent(SyncTable.MUTED_GENRE_CHOICE) { pushRows(TABLE_MUTED_GENRE_CHOICE, changes.mutedGenreChoices, MutedGenreChoiceChange.serializer(), account) }
+        deferUnlessPresent(SyncTable.MUTED_GENRE) { pushRows(TABLE_MUTED_GENRE, changes.mutedGenres, MutedGenreChange.serializer(), account) }
+        // Never an upsert: the group is written only over the copy it was merged with (pushDisplayPreferencesAs).
+        require(changes.displayPreferences.isEmpty()) { "the Display Preferences group is sent only through pushDisplayPreferencesAs" }
+    }
+
+    /**
+     * A compare-and-set on the group's one row (ADR 0036, #801): an `INSERT` when the account had no row
+     * (a row created since is `23505`), otherwise a `PATCH` filtered on the `server_seq` the pre-read saw
+     * ([expected] is that page's cursor, which for a one-row table is the row's own `server_seq`). Either
+     * miss is false. The last-write-wins trigger still runs on the update, as for every table.
+     */
+    override suspend fun pushDisplayPreferencesAs(accountId: String, group: DisplayPreferencesChange, expected: SyncCursor?): Result<Boolean> = runCatching {
+        try {
+            withAccessTokenOf(accountId) { token ->
+                if (expected == null) {
+                    postgrest.insert(TABLE_DISPLAY_PREFERENCES, token, group, DisplayPreferencesChange.serializer())
+                    true
+                } else {
+                    postgrest.updateIfUnchanged(TABLE_DISPLAY_PREFERENCES, token, expected.position, group, DisplayPreferencesChange.serializer())
+                }
+            }
+        } catch (refused: SupabaseHttpException) {
+            when {
+                refused.postgrestCode == UNIQUE_VIOLATION -> false
+
+                // A project whose migrations stop before this table's: nothing written, the group waits.
+                refused.isMissingTable -> false
+
+                refused.isRowLevelSecurityRefusal -> throw SyncWriteRefusedException(refused)
+
+                else -> throw refused
+            }
+        }
+    }
+
+    /**
+     * [block] for a table a project may not have yet: a missing table (`PGRST205`) fails with [SyncTableMissingException],
+     * which the change-log reads as "these rows wait", never as sent. Any other failure propagates unchanged.
+     */
+    private suspend fun deferUnlessPresent(table: SyncTable, block: suspend () -> Unit) {
+        try {
+            block()
+        } catch (missing: SupabaseHttpException) {
+            if (!missing.isMissingTable) throw missing
+            throw SyncTableMissingException(table, missing)
+        }
     }
 
     /**
@@ -162,10 +221,10 @@ internal class SupabaseSyncBackend(
      * engine shows as the paywall. Whether this particular refusal *was* that
      * is the engine's to decide (see [SyncWriteRefusedException]).
      */
-    private suspend fun <T> pushRows(table: String, rows: List<T>, serializer: KSerializer<T>) {
+    private suspend fun <T> pushRows(table: String, rows: List<T>, serializer: KSerializer<T>, account: String?) {
         rows.chunked(PUSH_CHUNK_ROWS).forEach { chunk ->
             try {
-                withAccessToken { token -> postgrest.upsert(table, token, chunk, serializer) }
+                withAccessTokenOf(account) { token -> postgrest.upsert(table, token, chunk, serializer) }
             } catch (refused: SupabaseHttpException) {
                 if (refused.isRowLevelSecurityRefusal) throw SyncWriteRefusedException(refused)
                 throw refused
@@ -173,18 +232,59 @@ internal class SupabaseSyncBackend(
         }
     }
 
-    override suspend fun pull(after: Map<SyncTable, SyncCursor>, onPage: suspend (SyncPage) -> Unit): Result<Unit> = runCatching {
+    override suspend fun pull(after: Map<SyncTable, SyncCursor>, onPage: suspend (SyncPage) -> Unit): Result<Unit> = pull(after, SyncTable.entries.toSet(), onPage)
+
+    override suspend fun pull(
+        after: Map<SyncTable, SyncCursor>,
+        tables: Set<SyncTable>,
+        onPage: suspend (SyncPage) -> Unit,
+    ): Result<Unit> = pull(after, tables, account = null, onPage)
+
+    override suspend fun pullAs(
+        accountId: String,
+        after: Map<SyncTable, SyncCursor>,
+        tables: Set<SyncTable>,
+        onPage: suspend (SyncPage) -> Unit,
+    ): Result<Unit> = pull(after, tables, account = accountId, onPage)
+
+    private suspend fun pull(
+        after: Map<SyncTable, SyncCursor>,
+        tables: Set<SyncTable>,
+        account: String?,
+        onPage: suspend (SyncPage) -> Unit,
+    ): Result<Unit> = runCatching {
         for (table in SyncTable.entries) {
+            if (table !in tables) continue
             val start = after[table]?.position ?: 0L
             when (table) {
-                SyncTable.COLLECTION_ENTRY -> drain(RemoteTable(table, TABLE_COLLECTION_ENTRY, CollectionEntryChange.serializer()) { SyncChangeSet(collectionEntries = it) }, start, onPage)
-                SyncTable.EPISODE_PROGRESS -> drain(RemoteTable(table, TABLE_EPISODE_PROGRESS, EpisodeProgressChange.serializer()) { SyncChangeSet(episodeProgress = it) }, start, onPage)
-                SyncTable.MEDIA_LIST -> drain(RemoteTable(table, TABLE_MEDIA_LIST, MediaListChange.serializer()) { SyncChangeSet(mediaLists = it) }, start, onPage)
-                SyncTable.LIST_ENTRY -> drain(RemoteTable(table, TABLE_LIST_ENTRY, ListEntryChange.serializer()) { SyncChangeSet(listEntries = it) }, start, onPage)
-                SyncTable.TRIAGE_DECISION -> drain(RemoteTable(table, TABLE_TRIAGE_DECISION, TriageDecisionChange.serializer()) { SyncChangeSet(triageDecisions = it) }, start, onPage)
-                SyncTable.TRIAGE_SNOOZE -> drain(RemoteTable(table, TABLE_TRIAGE_SNOOZE, TriageSnoozeChange.serializer()) { SyncChangeSet(triageSnoozes = it) }, start, onPage)
-                SyncTable.EPISODE_PLAY -> drain(RemoteTable(table, TABLE_EPISODE_PLAY, EpisodePlayChange.serializer()) { SyncChangeSet(episodePlays = it) }, start, onPage)
-                SyncTable.TASTE_PROFILE -> drain(RemoteTable(table, TABLE_TASTE_PROFILE, TasteProfileItemChange.serializer()) { SyncChangeSet(tasteProfileItems = it) }, start, onPage)
+                SyncTable.COLLECTION_ENTRY -> drain(RemoteTable(table, TABLE_COLLECTION_ENTRY, CollectionEntryChange.serializer()) { SyncChangeSet(collectionEntries = it) }, start, account, onPage)
+
+                SyncTable.EPISODE_PROGRESS -> drain(RemoteTable(table, TABLE_EPISODE_PROGRESS, EpisodeProgressChange.serializer()) { SyncChangeSet(episodeProgress = it) }, start, account, onPage)
+
+                SyncTable.MEDIA_LIST -> drain(RemoteTable(table, TABLE_MEDIA_LIST, MediaListChange.serializer()) { SyncChangeSet(mediaLists = it) }, start, account, onPage)
+
+                SyncTable.LIST_ENTRY -> drain(RemoteTable(table, TABLE_LIST_ENTRY, ListEntryChange.serializer()) { SyncChangeSet(listEntries = it) }, start, account, onPage)
+
+                SyncTable.TRIAGE_DECISION -> drain(RemoteTable(table, TABLE_TRIAGE_DECISION, TriageDecisionChange.serializer()) { SyncChangeSet(triageDecisions = it) }, start, account, onPage)
+
+                SyncTable.TRIAGE_SNOOZE -> drain(RemoteTable(table, TABLE_TRIAGE_SNOOZE, TriageSnoozeChange.serializer()) { SyncChangeSet(triageSnoozes = it) }, start, account, onPage)
+
+                SyncTable.EPISODE_PLAY -> drain(RemoteTable(table, TABLE_EPISODE_PLAY, EpisodePlayChange.serializer()) { SyncChangeSet(episodePlays = it) }, start, account, onPage)
+
+                SyncTable.TASTE_PROFILE -> drain(RemoteTable(table, TABLE_TASTE_PROFILE, TasteProfileItemChange.serializer()) { SyncChangeSet(tasteProfileItems = it) }, start, account, onPage)
+
+                SyncTable.DISPLAY_PREFERENCES -> try {
+                    drain(RemoteTable(table, TABLE_DISPLAY_PREFERENCES, DisplayPreferencesChange.serializer()) { SyncChangeSet(displayPreferences = it) }, start, account, onPage)
+                } catch (missing: SupabaseHttpException) {
+                    // A project without the table yet (its migration not applied) reads as an empty table: no page, so
+                    // its cursor stays where it was, and the library's pull completes. Any other failure still fails
+                    // the pull, which moves no cursor (#801).
+                    if (!missing.isMissingTable) throw missing
+                }
+
+                SyncTable.MUTED_GENRE_CHOICE -> drainUnlessMissing(RemoteTable(table, TABLE_MUTED_GENRE_CHOICE, MutedGenreChoiceChange.serializer()) { SyncChangeSet(mutedGenreChoices = it) }, start, account, onPage)
+
+                SyncTable.MUTED_GENRE -> drainUnlessMissing(RemoteTable(table, TABLE_MUTED_GENRE, MutedGenreChange.serializer()) { SyncChangeSet(mutedGenres = it) }, start, account, onPage)
             }
         }
     }
@@ -258,6 +358,18 @@ internal class SupabaseSyncBackend(
     )
 
     /**
+     * [drain] for a table a project may not have yet (its migration not applied): that reads as an empty table,
+     * as the Display Preferences pull does, so the library's pull still completes and the cursor stays put.
+     */
+    private suspend fun <T> drainUnlessMissing(remote: RemoteTable<T>, start: Long, account: String?, onPage: suspend (SyncPage) -> Unit) {
+        try {
+            drain(remote, start, account, onPage)
+        } catch (missing: SupabaseHttpException) {
+            if (!missing.isMissingTable) throw missing
+        }
+    }
+
+    /**
      * Pages through one table by `server_seq` until a page comes back **empty**.
      *
      * Not until one comes back short: Supabase's `max_rows` cuts a response
@@ -270,10 +382,10 @@ internal class SupabaseSyncBackend(
      * would hand back an arbitrary subset, and taking its highest `server_seq`
      * as the cursor would skip the rest for good.
      */
-    private suspend fun <T> drain(remote: RemoteTable<T>, start: Long, onPage: suspend (SyncPage) -> Unit) {
+    private suspend fun <T> drain(remote: RemoteTable<T>, start: Long, account: String?, onPage: suspend (SyncPage) -> Unit) {
         var position = start
         while (true) {
-            val rows = withAccessToken { token -> postgrest.selectPage(remote.remoteName, token, position, PULL_PAGE_ROWS, remote.serializer) }
+            val rows = withAccessTokenOf(account) { token -> postgrest.selectPage(remote.remoteName, token, position, PULL_PAGE_ROWS, remote.serializer) }
             if (rows.isEmpty()) return
             val ascending = rows.zipWithNext().all { (previous, next) -> previous.serverSeq < next.serverSeq }
             check(ascending && rows.first().serverSeq > position) { "${remote.remoteName} was not returned in ascending server_seq order past $position" }
@@ -313,12 +425,44 @@ internal class SupabaseSyncBackend(
         }
     }
 
-    private suspend fun requireAccessToken(): String {
+    /**
+     * [withAccessToken] bound to [account] when it is not null: the token is used only while the session
+     * holding it is that account's, and a 401 retry only with a renewal that is still that account's. A
+     * sign-in landing between the engine's check and a request, or during a renewal, fails the request with
+     * [SyncAccountMovedException] rather than sending this device's rows with the other account's token,
+     * as [deleteAccount] already refuses to.
+     */
+    private suspend fun <T> withAccessTokenOf(account: String?, block: suspend (String) -> T): T {
+        if (account == null) return withAccessToken(block)
+        // One session value gives both the account and the token, so the token sent is always the one whose account
+        // was checked. A renewal for the same account landing meanwhile is not an account change: this token was
+        // issued to that account too, and a 401 on it renews below (#801).
+        val session = requireSession()
+        requireHeldBy(account, session.userId)
+        val token = session.accessToken
+        return try {
+            block(token)
+        } catch (e: SupabaseHttpException) {
+            if (e.status != HTTP_UNAUTHORIZED) throw e
+            val renewed = renewSession(replacing = token)
+            requireHeldBy(account, renewed.userId)
+            block(renewed.accessToken)
+        }
+    }
+
+    private fun requireHeldBy(account: String, holder: String?) {
+        if (holder != account) throw SyncAccountMovedException(account, holder ?: sessionState.value?.userId)
+    }
+
+    private suspend fun requireAccessToken(): String = requireSession().accessToken
+
+    /** The stored session, renewed first when its token is about to expire. */
+    private suspend fun requireSession(): SyncSession {
         ensureRestored()
         val current = sessionState.value ?: error("Sync attempted while signed out")
-        val expiresAt = current.expiresAtEpochMs ?: return current.accessToken
-        if (clock.nowEpochMs() < expiresAt - REFRESH_LEEWAY_MS) return current.accessToken
-        return renewSession(replacing = current.accessToken).accessToken
+        val expiresAt = current.expiresAtEpochMs ?: return current
+        if (clock.nowEpochMs() < expiresAt - REFRESH_LEEWAY_MS) return current
+        return renewSession(replacing = current.accessToken)
     }
 
     /**
@@ -405,6 +549,12 @@ internal class SupabaseSyncBackend(
         const val TABLE_TRIAGE_SNOOZE = "triage_snooze"
         const val TABLE_EPISODE_PLAY = "episode_play"
         const val TABLE_TASTE_PROFILE = "taste_profile"
+        const val TABLE_DISPLAY_PREFERENCES = "display_preferences"
+        const val TABLE_MUTED_GENRE_CHOICE = "muted_genre_choice"
+        const val TABLE_MUTED_GENRE = "muted_genre"
+
+        /** SQLSTATE `unique_violation`: an insert found the row already there. */
+        const val UNIQUE_VIOLATION = "23505"
         const val MILLIS_PER_SECOND = 1000L
 
         /** Refresh a minute early rather than at the stroke of expiry, so a request in flight cannot age out mid-round-trip. */

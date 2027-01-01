@@ -11,9 +11,11 @@ import com.codingpit.muviss.core.sync.DeepLinkRedirectTarget
 import com.codingpit.muviss.core.sync.EntitlementGate
 import com.codingpit.muviss.core.sync.MuvissBuildConfig
 import com.codingpit.muviss.core.sync.NoOpAccountLocalDataEraser
+import com.codingpit.muviss.core.sync.NoOpPendingLocalConversion
 import com.codingpit.muviss.core.sync.NoOpSyncBackend
 import com.codingpit.muviss.core.sync.NoOpTitleRefresher
 import com.codingpit.muviss.core.sync.OAuthRedirectTarget
+import com.codingpit.muviss.core.sync.PendingLocalConversion
 import com.codingpit.muviss.core.sync.RemoteCoWatchSwitch
 import com.codingpit.muviss.core.sync.RemoteSyncSwitch
 import com.codingpit.muviss.core.sync.SignInFeedback
@@ -63,6 +65,8 @@ val syncModule: Module = module {
     // The same shape again, for the same reason: `:app:shared` binds the
     // settings feature's eraser over it (ADR 0019, "Deleting the account").
     single<AccountLocalDataEraser> { NoOpAccountLocalDataEraser }
+    // Again: `:app:shared` binds the settings feature's legacy Muted Genres conversion over it (#644).
+    single<PendingLocalConversion> { NoOpPendingLocalConversion }
     single { SignInFeedback() }
     // The scheme-based default. :app:desktopApp rebinds this to its loopback
     // server (ADR 0017); Koin's last binding wins, the same way
@@ -111,6 +115,7 @@ val syncModule: Module = module {
             titleRefresher = get(),
             localDataEraser = get(),
             syncSwitch = get(),
+            localConversion = get(),
         )
     }
     single<SyncRunner> { get<SyncEngine>() }

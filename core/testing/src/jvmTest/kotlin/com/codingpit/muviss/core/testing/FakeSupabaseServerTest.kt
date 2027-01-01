@@ -3,6 +3,7 @@ package com.codingpit.muviss.core.testing
 import io.ktor.client.HttpClient
 import io.ktor.client.request.get
 import io.ktor.client.request.header
+import io.ktor.client.request.patch
 import io.ktor.client.request.post
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.HttpResponse
@@ -15,6 +16,7 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.long
 import kotlin.test.Test
@@ -117,6 +119,190 @@ class FakeSupabaseServerTest {
         val stored = server.row("collection_entry", "alice", "m1")!!
         assertEquals("current", stored.getValue("title").jsonPrimitive.content)
         assertEquals(seqBefore, stored.seq(), "a discarded write must not move the row in the change feed")
+    }
+
+    private fun play(updatedAt: Long, rewatch: Boolean, deleted: Boolean = false, merged: Boolean = false): JsonObject = JsonObject(
+        mapOf(
+            "id" to JsonPrimitive("e2@1000"),
+            "episode_id" to JsonPrimitive("e2"),
+            "media_id" to JsonPrimitive("m1"),
+            "watched_at_epoch_ms" to JsonPrimitive(1_000L),
+            "updated_at_epoch_ms" to JsonPrimitive(updatedAt),
+            "deleted" to JsonPrimitive(deleted),
+            "rewatch" to JsonPrimitive(rewatch),
+            "merged" to JsonPrimitive(merged),
+        ),
+    )
+
+    private fun storedPlay(): JsonObject = server.row("episode_play", "alice", "e2@1000")!!
+
+    private fun JsonObject.flag(name: String): Boolean = getValue(name).jsonPrimitive.content.toBoolean()
+
+    @Test
+    fun a_merge_tombstone_on_a_marked_play_leaves_it_live() = runTest {
+        upsert("episode_play", listOf(play(updatedAt = 1_000, rewatch = true)))
+
+        upsert("episode_play", listOf(play(updatedAt = 2_000, rewatch = false, deleted = true, merged = true)))
+
+        assertEquals(false, storedPlay().flag("deleted"))
+        assertEquals(false, storedPlay().flag("merged"))
+    }
+
+    @Test
+    fun a_stale_marked_write_brings_back_a_play_the_merge_removed() = runTest {
+        upsert("episode_play", listOf(play(updatedAt = 5_000, rewatch = false, deleted = true, merged = true)))
+        val seqBefore = storedPlay().seq()
+
+        upsert("episode_play", listOf(play(updatedAt = 1_000, rewatch = true)))
+
+        assertEquals(false, storedPlay().flag("deleted"))
+        assertEquals(true, storedPlay().flag("rewatch"))
+        assertTrue(storedPlay().seq() > seqBefore)
+    }
+
+    @Test
+    fun a_stale_marked_removal_by_the_person_stays_a_final_removal() = runTest {
+        upsert("episode_play", listOf(play(updatedAt = 5_000, rewatch = false, deleted = true, merged = true)))
+
+        upsert("episode_play", listOf(play(updatedAt = 1_000, rewatch = true, deleted = true)))
+
+        assertEquals(true, storedPlay().flag("deleted"))
+        assertEquals(false, storedPlay().flag("merged"))
+    }
+
+    @Test
+    fun a_stale_removal_by_the_person_outranks_the_merge() = listOf(false, true).forEach { mergeTombstone ->
+        runTest {
+            val fresh = FakeSupabaseServer(serverClock = { serverNow })
+            val freshClient = HttpClient(fresh.engine)
+            val bearer = fresh.signUp("alice")
+            suspend fun send(row: JsonObject) = freshClient.post("http://fake/rest/v1/episode_play") {
+                header("apikey", "anon")
+                header("Authorization", "Bearer $bearer")
+                header("Prefer", "resolution=merge-duplicates,return=minimal")
+                setBody(io.ktor.http.content.TextContent(JsonArray(listOf(row)).toString(), io.ktor.http.ContentType.Application.Json))
+            }
+            send(play(updatedAt = 5_000, rewatch = false, deleted = mergeTombstone, merged = true))
+            val seqBefore = fresh.row("episode_play", "alice", "e2@1000")!!.seq()
+
+            send(play(updatedAt = 4_000, rewatch = false, deleted = true))
+
+            val stored = fresh.row("episode_play", "alice", "e2@1000")!!
+            assertEquals(true, stored.flag("deleted"), "over a merge tombstone: $mergeTombstone")
+            assertEquals(false, stored.flag("merged"))
+            assertEquals(5_000L, stored.getValue("updated_at_epoch_ms").jsonPrimitive.long)
+            assertTrue(stored.seq() > seqBefore)
+        }
+    }
+
+    @Test
+    fun a_marked_merge_tombstone_upserted_over_a_removal_by_the_person_keeps_the_removal() = runTest {
+        upsert("episode_play", listOf(play(updatedAt = 2_000, rewatch = false, deleted = true)))
+
+        upsert("episode_play", listOf(play(updatedAt = 5_000, rewatch = true, deleted = true, merged = true)))
+
+        assertEquals(true, storedPlay().flag("deleted"))
+        assertEquals(true, storedPlay().flag("rewatch"))
+    }
+
+    @Test
+    fun a_removal_from_a_clock_ahead_keeps_its_removal_time_when_the_stamp_is_clamped() = runTest {
+        // #1709 r6: the device's clock is 15 minutes ahead; it removed a viewing it had recorded 1 minute before.
+        val watchedAt = serverNow + 14 * MINUTE
+        val removedAt = serverNow + 15 * MINUTE
+        upsert("episode_play", listOf(removal("e2@$watchedAt", watchedAt = watchedAt, removedAt = removedAt)))
+
+        val stored = server.row("episode_play", "alice", "e2@$watchedAt")!!
+        assertEquals(serverNow + 60_000L, stored.getValue("updated_at_epoch_ms").jsonPrimitive.long, "the stamp is clamped")
+        assertEquals(removedAt, stored.getValue("removed_at_epoch_ms").jsonPrimitive.long, "the cutoff every device compares with is not")
+    }
+
+    @Test
+    fun a_removal_time_is_bounded_by_the_ceiling_or_the_merge_window_past_the_viewing() = runTest {
+        upsert("episode_play", listOf(removal("e2@1000", watchedAt = 1_000L, removedAt = serverNow + DAY)))
+        upsert("episode_play", listOf(removal("e2@${serverNow + DAY}", watchedAt = serverNow + DAY, removedAt = serverNow + 2 * DAY)))
+
+        assertEquals(serverNow + 60_000L, storedPlay().getValue("removed_at_epoch_ms").jsonPrimitive.long)
+        val ahead = server.row("episode_play", "alice", "e2@${serverNow + DAY}")!!
+        assertEquals(serverNow + DAY + 5 * MINUTE, ahead.getValue("removed_at_epoch_ms").jsonPrimitive.long)
+    }
+
+    @Test
+    fun a_removal_with_no_removal_time_keeps_its_unclamped_stamp_as_one() = runTest {
+        // #1709 r8: a removal written before the column (restored from a backup) reaches the server with none.
+        val watchedAt = serverNow + 14 * MINUTE
+        val removedAt = serverNow + 15 * MINUTE
+        upsert("episode_play", listOf(JsonObject(removal("e2@$watchedAt", watchedAt = watchedAt, removedAt = removedAt) + ("removed_at_epoch_ms" to JsonNull))))
+        upsert("episode_play", listOf(play(updatedAt = 2_000, rewatch = false, deleted = true, merged = true)))
+
+        val stored = server.row("episode_play", "alice", "e2@$watchedAt")!!
+        assertEquals(serverNow + 60_000L, stored.getValue("updated_at_epoch_ms").jsonPrimitive.long, "the stamp is clamped")
+        assertEquals(removedAt, stored.getValue("removed_at_epoch_ms").jsonPrimitive.long, "the removal time is the stamp it was sent with")
+        assertEquals(JsonNull, storedPlay()["removed_at_epoch_ms"] ?: JsonNull, "a merge tombstone takes none")
+    }
+
+    private fun removal(id: String, watchedAt: Long, removedAt: Long): JsonObject = JsonObject(
+        mapOf(
+            "id" to JsonPrimitive(id),
+            "episode_id" to JsonPrimitive("e2"),
+            "media_id" to JsonPrimitive("m1"),
+            "watched_at_epoch_ms" to JsonPrimitive(watchedAt),
+            "updated_at_epoch_ms" to JsonPrimitive(removedAt),
+            "deleted" to JsonPrimitive(true),
+            "rewatch" to JsonPrimitive(false),
+            "merged" to JsonPrimitive(false),
+            "removed_at_epoch_ms" to JsonPrimitive(removedAt),
+        ),
+    )
+
+    @Test
+    fun the_merge_cannot_undo_a_removal_by_the_person() = runTest {
+        upsert("episode_play", listOf(play(updatedAt = 2_000, rewatch = false, deleted = true)))
+        val seqBefore = storedPlay().seq()
+
+        upsert("episode_play", listOf(play(updatedAt = 3_000, rewatch = false, merged = true)))
+
+        assertEquals(true, storedPlay().flag("deleted"))
+        assertEquals(2_000L, storedPlay().getValue("updated_at_epoch_ms").jsonPrimitive.long)
+        assertTrue(storedPlay().seq() > seqBefore, "the device that tried pulls the removal back")
+
+        upsert("episode_play", listOf(play(updatedAt = 4_000, rewatch = false, deleted = true, merged = true)))
+        assertEquals(false, storedPlay().flag("merged"))
+    }
+
+    @Test
+    fun a_stale_play_write_still_sets_the_rewatch_mark_and_is_pulled_again() = runTest {
+        upsert("episode_play", listOf(play(updatedAt = 5_000, rewatch = false)))
+        val seqBefore = server.row("episode_play", "alice", "e2@1000")!!.seq()
+
+        upsert("episode_play", listOf(play(updatedAt = 4_000, rewatch = true, deleted = true)))
+
+        val stored = server.row("episode_play", "alice", "e2@1000")!!
+        assertEquals(true, stored.getValue("rewatch").jsonPrimitive.content.toBoolean())
+        assertEquals(false, stored.getValue("deleted").jsonPrimitive.content.toBoolean(), "the rest of the stale write is discarded")
+        assertEquals(5_000L, stored.getValue("updated_at_epoch_ms").jsonPrimitive.long)
+        assertTrue(stored.seq() > seqBefore)
+    }
+
+    @Test
+    fun a_stale_play_write_that_adds_no_mark_keeps_its_server_seq() = runTest {
+        upsert("episode_play", listOf(play(updatedAt = 5_000, rewatch = true)))
+        val seqBefore = server.row("episode_play", "alice", "e2@1000")!!.seq()
+
+        upsert("episode_play", listOf(play(updatedAt = 4_000, rewatch = true)))
+
+        assertEquals(seqBefore, server.row("episode_play", "alice", "e2@1000")!!.seq())
+    }
+
+    @Test
+    fun a_play_write_without_the_mark_does_not_clear_it() = runTest {
+        upsert("episode_play", listOf(play(updatedAt = 5_000, rewatch = true)))
+
+        upsert("episode_play", listOf(play(updatedAt = 6_000, rewatch = false, deleted = true)))
+
+        val stored = server.row("episode_play", "alice", "e2@1000")!!
+        assertEquals(true, stored.getValue("rewatch").jsonPrimitive.content.toBoolean())
+        assertEquals(true, stored.getValue("deleted").jsonPrimitive.content.toBoolean())
     }
 
     @Test
@@ -250,7 +436,91 @@ class FakeSupabaseServerTest {
     fun a_plain_insert_onto_an_existing_key_is_a_conflict() = runTest {
         upsert("collection_entry", listOf(entry("m1", 10)))
 
-        assertEquals(HttpStatusCode.BadRequest, upsert("collection_entry", listOf(entry("m1", 20)), merge = false).status)
+        assertEquals(HttpStatusCode.Conflict, upsert("collection_entry", listOf(entry("m1", 20)), merge = false).status)
+    }
+
+    private suspend fun patch(table: String, filter: String, row: JsonObject, bearer: String = token): HttpResponse = client.patch("http://fake/rest/v1/$table?$filter") {
+        header("apikey", "anon")
+        header("Authorization", "Bearer $bearer")
+        header("Prefer", "return=representation")
+        setBody(io.ktor.http.content.TextContent(row.toString(), io.ktor.http.ContentType.Application.Json))
+    }
+
+    @Test
+    fun a_patch_filtered_on_the_current_server_seq_updates_the_row_and_moves_its_seq() = runTest {
+        upsert("collection_entry", listOf(entry("m1", 10)))
+        val seq = select("collection_entry").single().seq()
+
+        val response = patch("collection_entry", "server_seq=eq.$seq", entry("m1", 20, "title" to "Patched"))
+
+        assertEquals(HttpStatusCode.OK, response.status)
+        assertEquals(1, (Json.parseToJsonElement(response.bodyAsText()) as JsonArray).size)
+        val stored = select("collection_entry").single()
+        assertEquals("Patched", stored.getValue("title").jsonPrimitive.content)
+        assertTrue(stored.seq() > seq)
+    }
+
+    @Test
+    fun a_patch_with_empty_genre_ids_keeps_the_stored_ones_as_the_migration_trigger_does() = runTest {
+        upsert("collection_entry", listOf(entry("m1", 10, "genre_ids" to "28")))
+        val seq = select("collection_entry").single().seq()
+
+        val response = patch("collection_entry", "server_seq=eq.$seq", entry("m1", 20, "title" to "Patched", "genre_ids" to ""))
+
+        // The PATCH must land (not be rejected, nor answered with an empty `200 []`) and return the updated row ...
+        assertEquals(HttpStatusCode.OK, response.status)
+        val returned = (Json.parseToJsonElement(response.bodyAsText()) as JsonArray).single().jsonObject
+        assertEquals(20L, returned.getValue("updated_at_epoch_ms").jsonPrimitive.long)
+        assertTrue(returned.seq() > seq)
+        // ... and the stored row moved, while the trigger keeps the stored genre_ids for an empty incoming value.
+        val stored = select("collection_entry").single()
+        assertEquals("Patched", stored.getValue("title").jsonPrimitive.content)
+        assertEquals(20L, stored.getValue("updated_at_epoch_ms").jsonPrimitive.long)
+        assertEquals("28", stored.getValue("genre_ids").jsonPrimitive.content)
+    }
+
+    @Test
+    fun a_patch_the_trigger_discards_as_stale_returns_the_stored_row_with_its_old_seq() = runTest {
+        upsert("collection_entry", listOf(entry("m1", 1_000_000)))
+        val seq = select("collection_entry").single().seq()
+        // The server clock now reads earlier: the incoming stamp is clamped below the stored one and discarded.
+        serverNow = 800_000L
+
+        val response = patch("collection_entry", "server_seq=eq.$seq", entry("m1", 1_100_000, "title" to "Patched"))
+
+        assertEquals(HttpStatusCode.OK, response.status)
+        val returned = (Json.parseToJsonElement(response.bodyAsText()) as JsonArray).single() as JsonObject
+        assertEquals(seq, returned.seq(), "a discarded write keeps the sequence it had")
+        assertEquals("Title m1", returned.getValue("title").jsonPrimitive.content)
+    }
+
+    @Test
+    fun a_table_the_project_lacks_is_a_404_pgrst205_for_reads_and_writes() = runTest {
+        server.missingTables = setOf("collection_entry")
+
+        val read = client.get("http://fake/rest/v1/collection_entry?select=*") {
+            header("apikey", "anon")
+            header("Authorization", "Bearer $token")
+        }
+        val write = upsert("collection_entry", listOf(entry("m1", 10)))
+
+        for (response in listOf(read, write)) {
+            assertEquals(HttpStatusCode.NotFound, response.status)
+            assertTrue("PGRST205" in response.bodyAsText())
+        }
+    }
+
+    @Test
+    fun a_patch_filtered_on_a_stale_server_seq_matches_nothing_and_changes_nothing() = runTest {
+        upsert("collection_entry", listOf(entry("m1", 10)))
+        val seq = select("collection_entry").single().seq()
+        upsert("collection_entry", listOf(entry("m1", 15)))
+
+        val response = patch("collection_entry", "server_seq=eq.$seq", entry("m1", 20, "title" to "Patched"))
+
+        assertEquals(HttpStatusCode.OK, response.status)
+        assertEquals("[]", response.bodyAsText())
+        assertEquals("Title m1", select("collection_entry").single().getValue("title").jsonPrimitive.content)
     }
 
     @Test
@@ -405,5 +675,10 @@ class FakeSupabaseServerTest {
 
         assertEquals(HttpStatusCode.Unauthorized, response.status)
         assertTrue(!server.isDeleted("alice"))
+    }
+
+    private companion object {
+        const val MINUTE = 60_000L
+        const val DAY = 86_400_000L
     }
 }
