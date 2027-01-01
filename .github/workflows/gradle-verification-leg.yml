@@ -91,7 +91,6 @@ jobs:
       # checksums this host wrote are kept as an artifact for that work; the leg still fails, and the steps that
       # need it (`needs:` in gradle-verification.yml) do not run.
       - name: Regenerate gradle/verification-metadata.xml
-        id: regenerate
         env:
           UPDATE_VERIFICATION_LANES: ${{ inputs.lanes }}
         run: scripts/gradle/update-verification.sh
