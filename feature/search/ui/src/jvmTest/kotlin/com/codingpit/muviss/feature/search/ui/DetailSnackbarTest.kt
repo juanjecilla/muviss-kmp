@@ -9,7 +9,7 @@ import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performScrollToKey
-import androidx.compose.ui.test.runComposeUiTest
+import androidx.compose.ui.test.v2.runComposeUiTest
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -77,14 +77,12 @@ class DetailSnackbarTest {
     @Test
     fun the_undo_snackbar_does_not_cover_the_last_row_when_the_list_is_scrolled_to_its_end() = runComposeUiTest {
         assertLastRowClearsSnackbar()
-        Unit
     }
 
     /** DetailExpanded (>= 840dp) takes the same bottom padding as the compact layout (#477). */
     @Test
     fun the_expanded_layout_clears_the_undo_snackbar_too() = runComposeUiTest {
         assertLastRowClearsSnackbar(width = 900.dp, height = 700.dp)
-        Unit
     }
 
     /** The measured-height path: a large font in a narrow column wraps the undo message. */

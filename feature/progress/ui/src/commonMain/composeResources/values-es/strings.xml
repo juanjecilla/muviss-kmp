@@ -14,6 +14,7 @@
     <string name="watch_next_empty_body">Añade una serie a tu biblioteca y empieza a verla para que aparezca aquí.</string>
     <string name="watch_next_episode">T%1$d E%2$d · %3$s</string>
     <string name="watch_next_caught_up">Al día: esperando nuevos episodios</string>
+    <string name="watch_next_specials_left">Quedan especiales por ver</string>
     <string name="mark_watched_description">Marcar %1$s como visto</string>
 
     <string name="error_generic">Algo ha fallado</string>

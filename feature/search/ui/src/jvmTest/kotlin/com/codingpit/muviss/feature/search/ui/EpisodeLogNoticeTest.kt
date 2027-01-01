@@ -12,7 +12,7 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performSemanticsAction
-import androidx.compose.ui.test.runComposeUiTest
+import androidx.compose.ui.test.v2.runComposeUiTest
 import androidx.compose.ui.unit.dp
 import com.codingpit.muviss.core.designsystem.theme.MuvissTheme
 import com.codingpit.muviss.models.EpisodeDetails
@@ -34,11 +34,23 @@ class EpisodeLogNoticeTest {
     @Test
     fun an_unloaded_show_explains_the_connection_is_needed_and_offers_a_retry() = runComposeUiTest {
         var retried = 0
-        setContent { Body(canLog = false, onRetry = { retried++ }) }
+        setContent { Body(canLog = false, libraryOffline = true, onRetry = { retried++ }) }
 
         onAllNodesWithText("Could not load the show's details. Connect to the internet, then try again.").assertCountEquals(1)
         onNodeWithText("Mark watched").assertIsNotEnabled()
         // Below the fold of the test window, so the click is sent as the semantics action, not a touch gesture.
+        onNodeWithText("Retry").performSemanticsAction(SemanticsActions.OnClick)
+        assertEquals(1, retried, "the retry button asks the view model to load the show again")
+    }
+
+    @Test
+    fun an_unloaded_show_that_failed_for_another_reason_offers_a_retry_without_the_connection_advice() = runComposeUiTest {
+        var retried = 0
+        setContent { Body(canLog = false, libraryOffline = false, onRetry = { retried++ }) }
+
+        onAllNodesWithText("Could not load the show's details. Try again.").assertCountEquals(1)
+        onNodeWithText("Connect to the internet", substring = true).assertDoesNotExist()
+        onNodeWithText("Mark watched").assertIsNotEnabled()
         onNodeWithText("Retry").performSemanticsAction(SemanticsActions.OnClick)
         assertEquals(1, retried, "the retry button asks the view model to load the show again")
     }
@@ -61,13 +73,20 @@ class EpisodeLogNoticeTest {
     }
 
     @Composable
-    private fun Body(canLog: Boolean?, onRetry: () -> Unit) {
+    private fun Body(canLog: Boolean?, libraryOffline: Boolean = false, onRetry: () -> Unit) {
         MuvissTheme(darkTheme = false) {
             // Tall enough that the notice and its button sit inside the test window, not under the fold.
             Box(Modifier.requiredSize(width = 400.dp, height = 2000.dp)) {
                 EpisodeBody(
                     details = details,
-                    state = EpisodeDetailUiState(loading = false, details = details, canLog = canLog),
+                    // A loaded episode that has aired: the watch controls are shown, and canLog decides whether they are enabled.
+                    state = EpisodeDetailUiState(
+                        loading = false,
+                        details = details,
+                        aired = true,
+                        canLog = canLog,
+                        libraryOffline = libraryOffline,
+                    ),
                     onWatchedAgain = {},
                     onUndoLatest = {},
                     onClearHistory = {},

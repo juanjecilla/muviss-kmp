@@ -50,6 +50,7 @@ import com.codingpit.muviss.core.common.flags.SnoozePeriod
 import com.codingpit.muviss.core.common.flags.SnoozePlacement
 import com.codingpit.muviss.core.common.flags.TriageControlScheme
 import com.codingpit.muviss.core.common.notifications.SystemNotificationSettings
+import com.codingpit.muviss.core.common.notifications.platformHasAppFunctions
 import com.codingpit.muviss.core.designsystem.component.ErrorState
 import com.codingpit.muviss.core.designsystem.icon.MuvissIcons
 import com.codingpit.muviss.core.designsystem.text.label
@@ -59,6 +60,8 @@ import com.codingpit.muviss.feature.nextpick.api.ResultMode
 import com.codingpit.muviss.feature.nextpick.api.SessionLength
 import com.codingpit.muviss.feature.settings.domain.AppTheme
 import com.codingpit.muviss.feature.settings.domain.SupportedLocales
+import com.codingpit.muviss.feature.settings.domain.UpdateNotice
+import com.codingpit.muviss.feature.settings.domain.UpdateNoticeLinks
 import com.codingpit.muviss.feature.settings.ui.generated.resources.Res
 import com.codingpit.muviss.feature.settings.ui.generated.resources.action_cancel
 import com.codingpit.muviss.feature.settings.ui.generated.resources.action_close
@@ -111,8 +114,12 @@ import com.codingpit.muviss.feature.settings.ui.generated.resources.section_priv
 import com.codingpit.muviss.feature.settings.ui.generated.resources.section_triage
 import com.codingpit.muviss.feature.settings.ui.generated.resources.settings_title
 import com.codingpit.muviss.feature.settings.ui.generated.resources.show_introduction
+import com.codingpit.muviss.feature.settings.ui.generated.resources.show_specials_left
+import com.codingpit.muviss.feature.settings.ui.generated.resources.show_specials_left_body
 import com.codingpit.muviss.feature.settings.ui.generated.resources.snooze_period
 import com.codingpit.muviss.feature.settings.ui.generated.resources.snooze_placement
+import com.codingpit.muviss.feature.settings.ui.generated.resources.specials_left_in_assistant
+import com.codingpit.muviss.feature.settings.ui.generated.resources.specials_left_in_assistant_body
 import com.codingpit.muviss.feature.settings.ui.generated.resources.swipe_animations
 import com.codingpit.muviss.feature.settings.ui.generated.resources.swipe_animations_body
 import com.codingpit.muviss.feature.settings.ui.generated.resources.swipe_controls
@@ -127,6 +134,9 @@ import com.codingpit.muviss.feature.settings.ui.generated.resources.tick_animati
 import com.codingpit.muviss.feature.settings.ui.generated.resources.tick_animations_body
 import com.codingpit.muviss.feature.settings.ui.generated.resources.tmdb_attribution
 import com.codingpit.muviss.feature.settings.ui.generated.resources.tmdb_language
+import com.codingpit.muviss.feature.settings.ui.generated.resources.update_available
+import com.codingpit.muviss.feature.settings.ui.generated.resources.update_check
+import com.codingpit.muviss.feature.settings.ui.generated.resources.update_check_body
 import kotlinx.coroutines.launch
 import org.jetbrains.compose.resources.StringResource
 import org.jetbrains.compose.resources.pluralStringResource
@@ -148,16 +158,28 @@ fun SettingsScreen(
     nextPick: NextPickSettingsViewModel? = null,
     // Whether the OS backup can carry the library (ADR 0034). A parameter so a test can show the row on desktop.
     canBackUp: Boolean = platformCanBackUp,
+    // The desktop "new version available" notice (#82, ADR 0041). Null hides its rows: Android, iOS and web never build it.
+    updates: UpdateNoticeViewModel? = null,
+    // Whether the assistant switch (#1459) is offered. Android only; a parameter so a test can show it anywhere.
+    assistantSpecials: Boolean = platformHasAppFunctions,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    val updateNotice: UpdateNotice? = updates?.state?.collectAsStateWithLifecycle()?.value
+    // Every resume, so a tab switch that restores this screen also runs a check that is due (#82, ADR 0041).
+    updates?.let { notice ->
+        LifecycleResumeEffect(notice) {
+            notice.onSettingsOpened()
+            onPauseOrDispose {}
+        }
+    }
     val exporter = rememberDataExporter()
     val uriHandler = LocalUriHandler.current
     val systemDefault = stringResource(Res.string.system_default)
 
-    LaunchedEffect(state.exportJson) {
-        val json = state.exportJson ?: return@LaunchedEffect
-        exporter.export(json, state.exportFileName)
-        viewModel.exportHandled()
+    LaunchedEffect(state.export) {
+        val export = state.export ?: return@LaunchedEffect
+        // The export stays in the state until the hand-off ends: it is this effect's key, so clearing it cancels the export.
+        viewModel.exportHandled(runCatching { exporter.export(export, state.exportFileName) })
     }
 
     if (state.loading) {
@@ -245,6 +267,22 @@ fun SettingsScreen(
             checked = state.countSpecialsTowardProgress,
             onToggle = viewModel::onCountSpecialsToggled,
         )
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+        SwitchRow(
+            label = stringResource(Res.string.show_specials_left),
+            description = stringResource(Res.string.show_specials_left_body),
+            checked = state.showSpecialsLeft,
+            onToggle = viewModel::onShowSpecialsLeftToggled,
+        )
+        if (assistantSpecials) {
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+            SwitchRow(
+                label = stringResource(Res.string.specials_left_in_assistant),
+                description = stringResource(Res.string.specials_left_in_assistant_body),
+                checked = state.specialsLeftInAssistant,
+                onToggle = viewModel::onSpecialsLeftInAssistantToggled,
+            )
+        }
         if (tmdbKey != null) {
             val keyState by tmdbKey.state.collectAsStateWithLifecycle()
             if (keyState.visible) {
@@ -399,6 +437,9 @@ fun SettingsScreen(
             onRequestFeature = state.featureRequestUrl?.let { url -> { uriHandler.openUri(url) } },
             onReportProblem = state.bugReportUrl?.let { url -> { uriHandler.openUri(url) } },
             onTestCrash = { throw MuvissTestCrash() },
+            updateNotice = updateNotice,
+            onUpdateCheckToggled = updates?.let { vm -> { enabled: Boolean -> vm.onToggled(enabled) } },
+            onOpenUpdate = updateNotice?.availableVersion?.let { version -> { uriHandler.openUri(UpdateNoticeLinks.releasePage(version)) } },
         )
     }
 }
@@ -635,6 +676,11 @@ internal fun AboutSection(
     onRequestFeature: (() -> Unit)? = null,
     /** Opens the Bug Report form (ADR 0035, #449); null while there is none, which hides the row. */
     onReportProblem: (() -> Unit)? = null,
+    /** The desktop update notice (#82, ADR 0041); null where the platform offers none, which hides its rows. */
+    updateNotice: UpdateNotice? = null,
+    onUpdateCheckToggled: ((Boolean) -> Unit)? = null,
+    /** Opens the release page for [UpdateNotice.availableVersion]; only offered while a newer version is known. */
+    onOpenUpdate: (() -> Unit)? = null,
 ) {
     var versionTaps by remember { mutableIntStateOf(0) }
     Column(verticalArrangement = Arrangement.spacedBy(MuvissSpacing.s)) {
@@ -705,6 +751,31 @@ internal fun AboutSection(
                 )
             }
         }
+        if (updateNotice != null && onUpdateCheckToggled != null) {
+            SwitchRow(
+                label = stringResource(Res.string.update_check),
+                description = stringResource(Res.string.update_check_body),
+                checked = updateNotice.enabled,
+                onToggle = onUpdateCheckToggled,
+                modifier = Modifier.testTag(UPDATE_CHECK_ROW_TAG),
+            )
+            val version = updateNotice.availableVersion
+            if (version != null && onOpenUpdate != null) {
+                Row(
+                    Modifier.fillMaxWidth().clickable(onClick = onOpenUpdate).padding(vertical = MuvissSpacing.s).testTag(UPDATE_AVAILABLE_TAG),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(stringResource(Res.string.update_available, version), style = MaterialTheme.typography.bodyLarge)
+                    Icon(
+                        MuvissIcons.ChevronRight,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
+        }
         Row(
             Modifier.fillMaxWidth().clickable(onClick = onOpenLicenses).padding(vertical = MuvissSpacing.s),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -756,6 +827,8 @@ internal const val TASTE_PROFILE_ROW_TAG = "tasteProfileRow"
 internal const val REPLAY_INTRODUCTION_TAG = "replayIntroduction"
 internal const val FEATURE_REQUEST_TAG = "featureRequest"
 internal const val BUG_REPORT_TAG = "bugReport"
+internal const val UPDATE_AVAILABLE_TAG = "updateAvailable"
+internal const val UPDATE_CHECK_ROW_TAG = "updateCheckRow"
 const val VERSION_ROW_TAG = "settings_version_row"
 
 internal const val TEST_CRASH_TAPS = 7

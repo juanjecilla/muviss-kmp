@@ -51,6 +51,8 @@ class TickAddingToLibraryUseCase(
      * and writes nothing (#1183), so the caller can say why nothing happened.
      */
     suspend operator fun invoke(mediaId: MediaId, details: MediaDetails?, tick: LibraryTick): LibraryTickResult? {
+        // The details must be the title being ticked: adding or ticking another title's ids would write the wrong show.
+        require(details == null || details.summary.id == mediaId) { "the details are for ${details?.summary?.id}, not $mediaId" }
         // Before the first suspension: Delete all data may finish during the tick, and the catalog displayed now must not
         // be written back after it (see EpisodeCatalogCache.publish).
         val publication = catalog.publishRequest()
@@ -94,8 +96,11 @@ class TickAddingToLibraryUseCase(
                 runCatching { catalog.publish(mediaId, details.seasons, publication) }.reportFailure()
             }
         }
-        // A title that is not saved has no stored status, so detection judges it as incomplete when the tick has work to do.
-        val adding = before != LibraryState.SAVED
+        // Detection judges the title as incomplete before the tick: a title this write may add or restore has no
+        // stored status, or none that counts. It cannot be decided from [before]: the write reads presence again, and a
+        // removal can land between the two reads, so the restore would go unreported (#1314). Only a saved title with a
+        // complete status is judged complete, and that never depends on presence.
+        val adding = true
         when (tick) {
             is LibraryTick.Single -> detector.around(mediaId, true, { writes.toggle.leavesBehind(tick.episodeId, shown) }, adding, write)
             LibraryTick.Movie -> detector.around(mediaId, true, { writes.toggle.leavesBehind(EpisodeId.forMovie(mediaId)) }, adding, write)

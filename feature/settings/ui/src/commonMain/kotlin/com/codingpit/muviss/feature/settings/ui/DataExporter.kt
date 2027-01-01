@@ -1,6 +1,7 @@
 package com.codingpit.muviss.feature.settings.ui
 
 import androidx.compose.runtime.Composable
+import com.codingpit.muviss.core.common.erase.DataEraseFence
 
 /**
  * Platform hand-off for the exported JSON. Android opens the system share
@@ -8,7 +9,14 @@ import androidx.compose.runtime.Composable
  * no-op where even that isn't meaningful yet) — see each `DataExporter.<platform>.kt`.
  */
 interface DataExporter {
-    fun export(json: String, fileName: String)
+    /**
+     * Returns once the platform has the JSON, or the person cancelled. Throws when it could not be
+     * handed over; the screen shows that as an export error.
+     *
+     * A platform that keeps its own copy writes it through [DataEraseFence.Guarded.write], so an
+     * export read before Delete all data leaves no file after it (#1693).
+     */
+    suspend fun export(export: DataEraseFence.Guarded<String>, fileName: String)
 }
 
 /**

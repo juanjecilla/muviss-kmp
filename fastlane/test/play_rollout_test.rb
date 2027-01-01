@@ -40,6 +40,36 @@ class PlayRolloutTest < Minitest::Test
     assert_nil PlayRollout.next_step(status: "inProgress", fraction: 0.2, age_days: 1)
   end
 
+  # Supersede identity (the lane marks a displaced release only when it is another release)
+  RC1 = 1_080_001 # 1.8.0-rc1
+  RC2 = 1_080_002 # 1.8.0-rc2
+
+  def test_an_rc_over_its_own_release_displaces_nothing
+    assert PlayRollout.same_release?(RC1, RC2)
+    assert_nil PlayRollout.displaced_code([RC1], RC2)
+  end
+
+  def test_an_upload_of_the_same_code_displaces_nothing
+    assert_nil PlayRollout.displaced_code([RC2], RC2)
+  end
+
+  def test_a_hotfix_over_1_8_0_displaces_1_8_0
+    hotfix_1_7_1 = 1_070_102 # 1.7.1-rc2
+    refute PlayRollout.same_release?(RC1, hotfix_1_7_1)
+    assert_equal RC1, PlayRollout.displaced_code([RC1], hotfix_1_7_1)
+  end
+
+  def test_1_8_1_over_1_8_0_displaces_1_8_0
+    hotfix_1_8_1 = 1_080_100 # 1.8.1-rc0 (codes of a hotfix's own rc)
+    refute PlayRollout.same_release?(RC1, hotfix_1_8_1)
+    assert_equal RC1, PlayRollout.displaced_code([RC1], hotfix_1_8_1)
+  end
+
+  def test_nothing_staged_displaces_nothing
+    assert_nil PlayRollout.displaced_code([], RC2)
+    assert_nil PlayRollout.displaced_code(nil, RC2)
+  end
+
   def test_tag_for_inverts_the_version_code_formula
     assert_equal "v1.1.0", PlayRollout.tag_for(1_010_004)
     assert_equal "v2.13.7", PlayRollout.tag_for(2_130_799)

@@ -50,6 +50,19 @@ class SentryEventScrubbingTest {
     }
 
     @Test
+    fun a_credential_in_a_tag_or_breadcrumb_data_key_is_scrubbed_and_the_old_key_is_gone() {
+        val event = SentryEvent().apply {
+            tags = mutableMapOf("token=abc" to "v")
+            breadcrumbs = mutableListOf(Breadcrumb(message = "m").apply { setData(key, "kept") })
+        }
+
+        val scrubbed = event.scrubbed()
+
+        assertEquals(mapOf("token=[redacted]" to "v"), scrubbed.tags)
+        assertEquals<Map<String, Any>?>(mapOf("[redacted]" to "kept"), scrubbed.breadcrumbs.single().getData())
+    }
+
+    @Test
     fun the_per_install_user_id_is_dropped() {
         val event = SentryEvent().apply { user = User().apply { id = "4b0fe4eae24b4661a569527d3586e0f8" } }
 

@@ -43,7 +43,21 @@ sealed interface SyncOutcome {
      */
     data class AccountChanged(val previousAccountId: String, val currentAccountId: String) : SyncOutcome
 
-    data class Success(val pushedCount: Int, val pulledCount: Int, val syncedAtEpochMs: Long) : SyncOutcome
+    /**
+     * The cycle completed. [displayPreferencesDeferred] is true when the dirty Display Preferences group was
+     * not sent this time, and only it: the account's copy could not be read before the push, or another
+     * device's write reached the account between that read and the push (ADR 0036, #801). The library was
+     * pushed and pulled as usual. Deferring does not clean the group by itself, but the main pull that follows
+     * in the same cycle can: an account group newer than the unsent edits replaces the local one whole and clean
+     * while this stays true (`docs/SYNC.md`). Otherwise the group stays dirty and the next cycle tries it again.
+     * Not a failure.
+     */
+    data class Success(
+        val pushedCount: Int,
+        val pulledCount: Int,
+        val syncedAtEpochMs: Long,
+        val displayPreferencesDeferred: Boolean = false,
+    ) : SyncOutcome
 
     /**
      * An automatic trigger asked, and the build or the user's "sync automatically"
@@ -110,6 +124,7 @@ class SyncEngine(
     private val titleRefresher: TitleRefresher = NoOpTitleRefresher,
     private val localDataEraser: AccountLocalDataEraser = NoOpAccountLocalDataEraser,
     private val syncSwitch: SyncSwitch = SyncSwitch.AlwaysOn,
+    private val localConversion: PendingLocalConversion = NoOpPendingLocalConversion,
 ) : SyncRunner,
     SyncIdleLock {
     private val availability get() = automatic.availability
@@ -320,6 +335,17 @@ class SyncEngine(
      */
     private suspend fun guarded(block: suspend () -> SyncOutcome): SyncOutcome = runCatching { block() }.getOrElse { failure ->
         if (failure is CancellationException) throw failure
+        // Another account signed in while a request bound to this cycle's was being made: nothing was sent
+        // with its credentials, and the person is asked, as at the start of a cycle (#801).
+        failure.accountMove()?.let { moved ->
+            val current = moved.currentAccountId ?: return@getOrElse SyncOutcome.NotSignedIn
+            // The same account holding the session by the time it was named (a sign-out and back in, or a renewal
+            // racing the check) is no account change: the cycle stopped, nothing went to another account, and the
+            // next run retries. Reported as a failure so the coordinator's retry picks it up.
+            if (current != moved.expectedAccountId) {
+                return@getOrElse SyncOutcome.AccountChanged(previousAccountId = currentOwner() ?: moved.expectedAccountId, currentAccountId = current)
+            }
+        }
         // A refused push is the paywall only when the credentials that made it
         // carry no live grant (ADR 0019). The same refusal answers a write the
         // policy forbids for any other reason — a forged co-watch row is the
@@ -346,10 +372,34 @@ class SyncEngine(
             owner == null -> adoptAccount(userId)
             owner != userId -> return SyncOutcome.AccountChanged(previousAccountId = owner, currentAccountId = userId)
         }
+        // Before any read of the account: a legacy Muted Genres list converts only while the device has no
+        // marker, and the account's marker, once pulled, would make it look already chosen (#644).
+        localConversion.convert()
         beforePush()
         database.appSettingsQueries.ensureRow()
 
-        val pushed = changeLog.pushDirty { backend.push(it) }
+        // The one table-specific ordering in the cycle (ADR 0036): a dirty Display Preferences group is
+        // merged with the account's copy before it is sent, so a device that has never seen the account
+        // cannot push its defaults over the account's values.
+        val displayPreferences = planDisplayPreferencesPush(userId)
+        // The Muted Genres marker is read first too, but never merged: its copy is applied as any pull applies
+        // it, under the earliest-choice order (#813), and the marker then goes out with the ordinary push (#644),
+        // but only the version read here: one written after this read waits for the next cycle.
+        val mutedGenreChoiceStamp = pullDirtyMutedGenreChoice(userId)
+        // Asked again after those reads, which wait on the network: nothing is pushed once the switch is
+        // off (#1158) or another account has signed in meanwhile (#801).
+        if (!syncSwitch.isOn()) return SyncOutcome.Disabled
+        sessionMovedFrom(userId)?.let { return it }
+
+        // Every request from here on is bound to this cycle's account: a sign-in landing mid-push fails the
+        // request rather than sending this device's rows with the other account's credentials (#801).
+        val pushedLibrary = changeLog.pushDirty(mutedGenreChoiceStamp) { backend.pushAs(userId, it) }
+        // Last, and only over the account copy it was merged with: a miss sends nothing and waits (#801).
+        val groupLanded = displayPreferences.push?.let { sent ->
+            changeLog.pushDisplayPreferences(sent) { backend.pushDisplayPreferencesAs(userId, it.payload, it.expected) }
+        }
+        val pushed = pushedLibrary + if (groupLanded == true) 1 else 0
+        val displayPreferencesDeferred = displayPreferences.deferred || groupLanded == false
         // Asked again before the pull: the switch can turn off while the push is in flight (#1158).
         // What was pushed stays pushed. The engine does not ask the switch between pages (#1360), but
         // a pull can still stop part-way: a failure, or the coordinator cancelling an automatic run when
@@ -370,11 +420,16 @@ class SyncEngine(
         val advanced = cursors.toMutableMap()
         val touched = mutableSetOf<String>()
         var pulled = 0
-        backend.pull(cursors) { page ->
+        backend.pullAs(userId, cursors, SyncTable.entries.toSet()) { page ->
             pulled += page.changes.size
             touched += applier.applyPage(page)
             advanced[page.table] = page.cursor
         }.getOrThrow()
+        // A sign-in that landed during the pull, its last empty page included, is checked only here: the backend
+        // binds each request to the account and checks it before and after a 401, not after a success. The pages
+        // read above were this account's, but no cursor moves and no success is reported, so the next run for this
+        // account reads them again (#801).
+        sessionMovedFrom(userId)?.let { return it }
         // Cursors move only now — after every table drained and reconciled, in
         // that last transaction. A pull that fails anywhere leaves all six where
         // they were, and the retry re-applies the same rows to the same result.
@@ -398,8 +453,91 @@ class SyncEngine(
         val finishedAt = clock.nowEpochMs()
         database.appSettingsQueries.updateLastSyncedAt(finishedAt)
         database.syncStateQueries.recordSuccess(finishedAt)
-        return SyncOutcome.Success(pushedCount = pushed, pulledCount = pulled, syncedAtEpochMs = finishedAt)
+        return SyncOutcome.Success(
+            pushedCount = pushed,
+            pulledCount = pulled,
+            syncedAtEpochMs = finishedAt,
+            displayPreferencesDeferred = displayPreferencesDeferred,
+        )
     }
+
+    /**
+     * Reads the account's copy of a dirty Display Preferences group before the push and works out what the
+     * push sends for it (ADR 0036, #643, #801). Sends nothing when the group is not dirty now, which also
+     * holds back a group that turns dirty later in this cycle: it is sent by the next one, after its own read.
+     *
+     * A read that fails defers the group alone: the library push does not depend on this table (#801). The
+     * group stays dirty and the cycle reports [SyncOutcome.Success.displayPreferencesDeferred]. Only
+     * cancellation and a session that moved to another account end the cycle here, as anywhere else.
+     *
+     * The table is read from the beginning, whatever its cursor: it holds one row per account, so that is one
+     * page, and the answer never depends on whether an earlier cycle stopped part-way. Nothing is applied
+     * here unless the account's copy is newer (or the group is stamped `0`); see
+     * [RemoteApplier.planDisplayPreferencesPush]. The cursor is not moved: the main pull does that.
+     */
+    private suspend fun planDisplayPreferencesPush(userId: String): DisplayPreferencesPlan {
+        val dirty = changeLog.dirtyDisplayPreferences() ?: return DisplayPreferencesPlan.NOTHING
+        val read = dirty.group
+        var remote: DisplayPreferencesChange? = null
+        var expected: SyncCursor? = null
+        backend.pullAs(userId, emptyMap(), setOf(SyncTable.DISPLAY_PREFERENCES)) { page ->
+            page.changes.displayPreferences.forEach { change ->
+                if (remote.let { it == null || change.updatedAtEpochMs > it.updatedAtEpochMs }) {
+                    remote = change
+                    expected = page.cursor
+                }
+            }
+        }.onFailure { failure ->
+            if (failure is CancellationException || failure.accountMove() != null) throw failure
+            return DisplayPreferencesPlan.DEFERRED
+        }
+        val payload = applier.planDisplayPreferencesPush(read, dirty.changedMembers, remote) ?: return DisplayPreferencesPlan.NOTHING
+        // The account's copy is this device's own upload of its seed when it holds that region at the stamp of any push
+        // that sent the seed and may still be on the account (each recorded before its send, so a lost acknowledgement
+        // counts, and a later failed send never drops an earlier landed one). Its region is then this device's seed, not
+        // the account's: a theme edit since then does not turn it into a choice. An equal stamp alone proves nothing (a
+        // legacy restore always writes stamp 1), so an unrecorded copy is the account's even at the read's own stamp,
+        // and so is a copy at a recorded stamp holding another region (#1304).
+        val copy = remote
+        val ownSeedUpload = copy != null &&
+            copy.region == read.region &&
+            copy.updatedAtEpochMs in dirty.seedUploadsAtEpochMs
+        val accountCopy = copy != null && !ownSeedUpload
+        val push = DisplayPreferencesPush(read = read, changedMembers = dirty.changedMembers, payload = payload, expected = expected, mergedWithAccountCopy = accountCopy)
+        return DisplayPreferencesPlan(push = push, deferred = false)
+    }
+
+    /** What a cycle does with the Display Preferences group: [push] it, or nothing; [deferred] when its read failed. */
+    private class DisplayPreferencesPlan(val push: DisplayPreferencesPush?, val deferred: Boolean) {
+        companion object {
+            val NOTHING = DisplayPreferencesPlan(push = null, deferred = false)
+            val DEFERRED = DisplayPreferencesPlan(push = null, deferred = true)
+        }
+    }
+
+    /**
+     * Reads the account's Muted Genres marker before the push when this device's marker is dirty (ADR 0036,
+     * #644), so a device that has never seen the account cannot push the defaults it chose under over the
+     * account's. The page is applied by [RemoteApplier], where the earliest choice wins (#813, [MutedGenreChoiceOrder]),
+     * and the main push then sends the marker only if it is still dirty and still the version read here.
+     *
+     * Returns the stamp of the dirty marker it read, or null when there was none: the only marker version the
+     * push may send. A marker written after this read has not been reconciled with the account's, so it stays
+     * dirty for the next cycle.
+     *
+     * The page's cursor is not saved: the main pull reads the same copy again and moves the cursor once the
+     * cycle has drained, as every table does. A marker with a stamp of its own resumes from its cursor; one
+     * stamped `0` (a converted legacy list, or a legacy restore) reads the table from the beginning.
+     */
+    private suspend fun pullDirtyMutedGenreChoice(userId: String): Long? {
+        val stamp = changeLog.dirtyMutedGenreChoiceStamp() ?: return null
+        val cursors = changeLog.loadCursors()
+        val after = if (stamp > 0L) cursors else cursors - SyncTable.MUTED_GENRE_CHOICE
+        backend.pullAs(userId, after, setOf(SyncTable.MUTED_GENRE_CHOICE)) { page -> applier.applyPage(page) }.getOrThrow()
+        return stamp
+    }
+
+    private fun Throwable.accountMove(): SyncAccountMovedException? = generateSequence(this) { it.cause }.filterIsInstance<SyncAccountMovedException>().firstOrNull()
 
     /** Whether the session's credentials carry a grant the server will still honour now. Local; no network. */
     private suspend fun credentialsExpireSoon(): Boolean = backend.session.first()?.expiresAtEpochMs?.let { clock.nowEpochMs() >= it - RENEW_BEFORE_EXPIRY_MS } ?: false
@@ -442,14 +580,16 @@ class SyncEngine(
      * (ADR 0019), then erases this device's library, one cycle's lock held so no
      * push can race it into a 409 on the vanished user.
      *
-     * The device's library is **erased**, and the person is told so before this
-     * is called (the confirmation copy belongs to the UI that calls it),
-     * whoever owns it. Usually that is the deleted account, and keeping it would
-     * leave a copy of data the person asked to delete; it can also be another
-     * account's library not yet resolved after a sign-in over it, whose
-     * uploaded data stays on the server for that account. The erasure is the
-     * injected [AccountLocalDataEraser], which is Settings' "Delete all data",
-     * so the two cannot drift apart.
+     * When the library belongs to the deleted account, it is **erased**, and the
+     * person must be told before this is called, and the confirmation must say
+     * which library it erases (the confirmation copy belongs to the UI that
+     * calls it). The erasure is the injected [AccountLocalDataEraser], which is
+     * Settings' "Delete all data", so the two cannot drift apart.
+     *
+     * When the library belongs to a different account (signed in over it and
+     * not yet resolved), nothing local is erased and the library keeps its
+     * owner: that account can still sync, and its unsent edits are its own. The
+     * outcome is [AccountDeletionOutcome.DeletedOtherAccountsLibraryKept].
      *
      * The deletion is bound to the account signed in when this is called: if
      * another one has signed in by the time it runs, nothing is deleted and the
@@ -490,8 +630,12 @@ class SyncEngine(
         // nothing that sync would not have done anyway.
         database.syncStateQueries.ensureRow()
         if (currentOwner() == null) adoptAccount(requestedBy)
+        // Read under the sync lock held for the whole call, so no other account can take the library in between.
+        val libraryIsRequesters = currentOwner() == requestedBy
         return backend.deleteAccount(requestedBy).fold(
-            onSuccess = { eraseAfterAccountDeleted() },
+            onSuccess = {
+                if (libraryIsRequesters) eraseAfterAccountDeleted() else keepOtherAccountsLibrary()
+            },
             onFailure = { failure ->
                 if (failure is CancellationException) throw failure
                 AccountDeletionOutcome.Failed(SyncFailureReason.classify(failure))
@@ -516,6 +660,20 @@ class SyncEngine(
         if (erasure is CancellationException) throw erasure
         refreshWidgets()
         return AccountDeletionOutcome.DeletedLocalDataNotErased(SyncFailureReason.classify(erasure))
+    }
+
+    /**
+     * The library belongs to an account that is still here, so nothing is erased. The deleted account's
+     * last failure can still go: a session-expired notice describes the sign-in that failed, and with the
+     * deleted session gone it would read as a sign-out nobody chose ([CoreSyncRepository] reads it so). The
+     * owner, the cursors and unsent edits are the other account's and stay exactly as they are.
+     */
+    private suspend fun keepOtherAccountsLibrary(): AccountDeletionOutcome {
+        withContext(NonCancellable) {
+            database.syncStateQueries.ensureRow()
+            database.syncStateQueries.clearFailure()
+        }
+        return AccountDeletionOutcome.DeletedOtherAccountsLibraryKept
     }
 
     /**
@@ -582,6 +740,14 @@ private const val RENEW_BEFORE_EXPIRY_MS = 60_000L
 sealed interface AccountDeletionOutcome {
     /** The server deleted the account and its data, and this device is signed out and its library erased. */
     data object Deleted : AccountDeletionOutcome
+
+    /**
+     * The server deleted the account and this device is signed out, but the
+     * library on this device belongs to a different account (signed in over it,
+     * not yet resolved). That library is kept as it is, owner included, so the
+     * other account still finds its unsent edits; nothing local was erased.
+     */
+    data object DeletedOtherAccountsLibraryKept : AccountDeletionOutcome
 
     /**
      * The server deleted the account and this device is signed out, but the
