@@ -41,13 +41,26 @@ class DefaultAppDispatchers(
 /** IO dispatcher where the platform provides one, otherwise [Dispatchers.Default]. */
 expect fun platformIoDispatcher(): CoroutineDispatcher
 
+/** The dispatcher [TransactionThread] runs on: a dedicated thread, or [Dispatchers.Default] on JS and Wasm. */
+expect fun newTransactionThreadDispatcher(): CoroutineDispatcher
+
 /**
  * A thread that runs database transactions, one at a time. SQLDelight keeps an open transaction in a thread-local
  * and refuses to end it on another thread (`checkThreadConfinement`), so a body that suspends and resumes elsewhere
  * would leave its transaction open and unrolled-back (#1406). Pinning the body to one thread prevents that.
+ *
+ * Only a body that can actually suspend needs it. The generated queries complete without suspending on the Android,
+ * iOS and JVM drivers, so the `transaction { }` blocks that run only those and plain code stay where they are
+ * (#1413: sync, backup restore, delete all data, lists, co-watch and the episode catalog). A body that switches
+ * dispatcher, collects a `Flow`, takes a `Mutex` or delays must run through [TransactionThread.runInTransaction].
+ *
+ * Inside such a body, SQL must stay on the transaction thread, or be started through `AppDispatchers.io`, which
+ * [TransactionAwareDispatcher] sends to the open transaction's thread. SQL started under a dispatcher that moves work
+ * to another thread, such as `Dispatchers.Default`, is outside the transaction on desktop (JVM), where it runs on a
+ * thread with its own connection and cannot see the transaction's uncommitted writes. On JS and Wasm the transaction thread is `Dispatchers.Default`
+ * and the web worker runs every statement on one database connection, so SQL started there joins the open transaction
+ * and is rolled back with it. The body itself resumes on the transaction thread once the `withContext` call returns.
  */
-expect fun newTransactionThreadDispatcher(): CoroutineDispatcher
-
 class TransactionThread(private val thread: CoroutineDispatcher) {
     private val lock = Mutex()
 
