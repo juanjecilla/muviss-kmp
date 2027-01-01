@@ -122,7 +122,7 @@ class TmdbDiscoverFiltersTest {
             }
 
             // Delegation would forward this to TmdbProvider's override; the interface default is what is under test.
-            override suspend fun discoverFiltered(type: MediaType, page: Int, filters: DiscoverFilters): PagedResult<MediaSummary> = super<MetadataProvider>.discoverFiltered(type, page, filters)
+            override suspend fun discoverFiltered(type: MediaType, page: Int, filters: DiscoverFilters, fresh: Boolean): PagedResult<MediaSummary> = super<MetadataProvider>.discoverFiltered(type, page, filters, fresh)
         }
         genreOnly.discoverFiltered(MediaType.MOVIE, filters = DiscoverFilters(genreIds = linkedSetOf("35", "16")))
         assertEquals("35", asked)

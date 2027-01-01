@@ -40,6 +40,10 @@
     <string name="tick_animations_body">Highlight an episode when you mark it seen</string>
     <string name="count_specials">Count specials toward progress</string>
     <string name="count_specials_body">Off: specials are listed but do not change the progress of a show. On: an aired special you have not watched keeps the show in progress. It turned on by itself only if you had already ticked a special. Importing specials never turns it on.</string>
+    <string name="show_specials_left">Show titles with only specials left</string>
+    <string name="show_specials_left_body">On: a show whose only unwatched aired episodes are specials stays in Watch Next, with a note that specials are left. Off: it leaves Watch Next until a new regular episode airs. Needs Count specials toward progress to be on, because with it off a show whose regular episodes are all seen counts as watched.</string>
+    <string name="specials_left_in_assistant">Include in assistant list</string>
+    <string name="specials_left_in_assistant_body">Lets an assistant see titles with only specials left in your Watch Next list. Off by default, because such a title has no next episode and an assistant could read it as caught up. Needs Count specials toward progress to be on as well.</string>
     <string name="swipe_animations">Swipe animations</string>
     <string name="swipe_animations_body">Cards fly out when decided, and undo brings them back</string>
     <string name="import">Import</string>
@@ -187,6 +191,8 @@
     <string name="taste_muted_hint">Genres you muted in Content are off here: a genre is liked or muted, never both.</string>
     <string name="taste_section_formats">What you watch</string>
     <string name="taste_section_services">Services you use</string>
+    <string name="taste_more_services">More services</string>
+    <string name="taste_section_more_services">All services</string>
     <string name="taste_section_languages">Languages you like</string>
     <string name="taste_section_company">Usually watching with</string>
     <string name="taste_format_movie">Movies</string>
@@ -195,6 +201,9 @@
     <string name="taste_company_alone">Alone</string>
     <string name="taste_company_partner">Partner</string>
     <string name="taste_company_family">Family</string>
+    <string name="update_check">Check for updates</string>
+    <string name="update_check_body">Asks GitHub whether a newer version is out, at most once a day unless the clock is set back. No identifier is sent. Off by default.</string>
+    <string name="update_available">Muviss %1$s is available</string>
     <!-- About > Licenses (#1219): search, license filter and sort over the bundled dependency list. -->
     <string name="licenses_search_label">Search libraries</string>
     <string name="licenses_filter_all">All</string>

@@ -43,6 +43,8 @@ val appModules: List<Module> =
         billingSyncBridgeModule,
         // After syncModule too: it overrides that module's no-op AccountLocalDataEraser.
         accountDeletionBridgeModule,
+        // After syncModule as well: it overrides that module's no-op PendingLocalConversion.
+        mutedGenresSyncBridgeModule,
         searchDataModule,
         searchUiModule,
         collectionDataModule,

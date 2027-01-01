@@ -12,6 +12,7 @@ class CrashReporterCoreTest {
         var lastConfig: CrashReportingConfig? = null
         var lastGate: CrashReportGate? = null
         val captured = mutableListOf<Throwable>()
+        val breadcrumbs = mutableListOf<Pair<String, String>>()
 
         override fun start(config: CrashReportingConfig, gate: CrashReportGate) {
             starts++
@@ -21,6 +22,10 @@ class CrashReporterCoreTest {
 
         override fun capture(throwable: Throwable) {
             captured += throwable
+        }
+
+        override fun addBreadcrumb(category: String, message: String) {
+            breadcrumbs += category to message
         }
     }
 
@@ -38,6 +43,7 @@ class CrashReporterCoreTest {
             override val isAvailable = false
             override fun start(config: CrashReportingConfig, gate: CrashReportGate) = Unit
             override fun capture(throwable: Throwable) = Unit
+            override fun addBreadcrumb(category: String, message: String) = Unit
         }
         assertFalse(CrashReporterCore(web).isAvailable)
     }
@@ -132,6 +138,8 @@ class CrashReporterCoreTest {
             override fun start(config: CrashReportingConfig, gate: CrashReportGate) = error("sdk init failed")
 
             override fun capture(throwable: Throwable) = error("sdk capture failed")
+
+            override fun addBreadcrumb(category: String, message: String) = error("sdk breadcrumb failed")
         }
         val core = CrashReporterCore(exploding)
 
@@ -191,5 +199,59 @@ class CrashReporterCoreTest {
         core.recordException(bug)
 
         assertEquals(listOf<Throwable>(bug), backend.captured)
+    }
+
+    @Test
+    fun a_navigation_crumb_names_the_screen_and_never_its_arguments() {
+        val backend = FakeBackend()
+        val core = CrashReporterCore(backend)
+        core.init(config, enabled = true)
+
+        core.recordNavigation("com.codingpit.muviss.feature.library.ui.ListRoute/{listId}?name=Alien%20Night")
+        core.recordNavigation("com.codingpit.muviss.feature.detail.ui.DetailRoute/tt0111161")
+
+        assertEquals(
+            listOf("navigation" to "ListRoute", "navigation" to "DetailRoute"),
+            backend.breadcrumbs,
+        )
+        assertTrue(backend.breadcrumbs.none { (_, message) -> message.contains("Alien") || message.contains("tt0111161") })
+    }
+
+    @Test
+    fun no_navigation_is_recorded_while_reporting_is_off() {
+        val backend = FakeBackend()
+        val core = CrashReporterCore(backend)
+        core.init(config, enabled = true)
+
+        core.setEnabled(false)
+        core.recordNavigation("com.codingpit.muviss.feature.search.ui.SearchRoute")
+
+        assertTrue(backend.breadcrumbs.isEmpty())
+    }
+
+    @Test
+    fun no_navigation_is_recorded_before_the_sdk_is_started() {
+        val backend = FakeBackend()
+        val core = CrashReporterCore(backend)
+
+        core.recordNavigation("com.codingpit.muviss.feature.search.ui.SearchRoute")
+        core.init(config.copy(dsn = ""), enabled = true)
+
+        assertTrue(backend.breadcrumbs.isEmpty())
+    }
+
+    @Test
+    fun a_failing_breadcrumb_call_never_takes_the_app_down() {
+        val exploding = object : CrashBackend {
+            override fun start(config: CrashReportingConfig, gate: CrashReportGate) = Unit
+
+            override fun capture(throwable: Throwable) = Unit
+
+            override fun addBreadcrumb(category: String, message: String) = error("sdk breadcrumb failed")
+        }
+        val core = CrashReporterCore(exploding)
+        core.init(config, enabled = true)
+
+        core.recordNavigation("com.codingpit.muviss.feature.search.ui.SearchRoute")
     }
 }

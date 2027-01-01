@@ -1,3 +1,5 @@
+@file:OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+
 package com.codingpit.muviss.feature.nextpick.ui
 
 import com.codingpit.muviss.feature.nextpick.domain.CompletionPromptPolicy

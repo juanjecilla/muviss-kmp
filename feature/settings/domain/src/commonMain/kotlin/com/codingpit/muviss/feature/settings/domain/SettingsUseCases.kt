@@ -1,5 +1,6 @@
 package com.codingpit.muviss.feature.settings.domain
 
+import com.codingpit.muviss.core.common.erase.DataEraseFence
 import com.codingpit.muviss.core.common.notifications.NotificationPermissionRequester
 import com.codingpit.muviss.feature.settings.api.NotificationsChange
 import com.codingpit.muviss.models.GenreKey
@@ -63,8 +64,9 @@ class MutedGenresActions(private val repository: SettingsRepository) {
 }
 
 /** Dumps the saved library + watch progress as a single JSON document, for the About screen's export action. */
-class ExportDataUseCase(private val repository: SettingsRepository) {
-    suspend operator fun invoke(): String = repository.exportData()
+class ExportDataUseCase(private val repository: SettingsRepository, private val erasures: DataEraseFence) {
+    /** The count is taken before the library is read, so an erase at any later point voids the copy (#1693). */
+    suspend operator fun invoke(): DataEraseFence.Guarded<String> = erasures.guardedFetch { repository.exportData() }
 }
 
 /**
@@ -93,5 +95,5 @@ class SettingsActions(
     suspend fun setDeviceBackupEnabled(enabled: Boolean) = setDeviceBackupEnabledUseCase(enabled)
     suspend fun setGenreMuted(key: GenreKey, name: String, muted: Boolean) = mutedGenres.setGenreMuted(key, name, muted)
     suspend fun setMutedGenresInSearch(enabled: Boolean) = mutedGenres.setInSearch(enabled)
-    suspend fun exportData(): String = exportDataUseCase()
+    suspend fun exportData(): DataEraseFence.Guarded<String> = exportDataUseCase()
 }

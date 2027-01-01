@@ -51,11 +51,11 @@ Read in this order: `CLAUDE.md`, `AGENTS.md`, `CONTEXT.md` (the glossary: use it
 - **`verifyModuleGraph`** (in `check`) enforces ADR 0004 across project dependencies; `config/module-graph-exceptions.txt` is empty on purpose.
 - **Licences:** `verifyOssLicenses` is in `check`. New dependencies need `./gradlew regenerateOssLicenses` and licensee must accept them (Apache-2.0 expected).
 
-## 3. Platform facts (all checked 2026-11-02)
+## 3. Platform facts (checked 2026-11-02; the library pin corrected 2026-12-04)
 
 | Fact | Detail | Source (checked 2026-11-02) |
 | --- | --- | --- |
-| Library | `androidx.appfunctions:appfunctions` and `…:appfunctions-compiler` **`1.0.0-beta01`** (released 2026-10-21) | https://developer.android.com/jetpack/androidx/releases/appfunctions · Google Maven metadata |
+| Library | `androidx.appfunctions:appfunctions` and `…:appfunctions-compiler` **`1.0.0`** (pinned in `gradle/libs.versions.toml`; this note was first written against beta01) | https://developer.android.com/jetpack/androidx/releases/appfunctions · Google Maven metadata |
 | Renames vs older docs | `@AppFunction` → **`@AppFunctionDeclaration`** (alpha13); `isDescribedByKDoc` has **no default** (beta01); `appfn:description` → **`appfn:instructions`** in `app_metadata.xml` (beta01); `AppFunctionName` now in `androidx.appfunctions`; `AppFunctionConfiguration`/`AppFunctionContext` removed (alpha12) | same release notes |
 | Docs lag | The developer docs page was "Last updated 2026-10-22" yet its snippets still use `@AppFunction`/alpha10. **Trust the skill and the samples over the docs page** | https://developer.android.com/ai/appfunctions · https://developer.android.com/ai/appfunctions/add-appfunctions |
 | Status | "Experimental … subject to change"; "As of May 2026, AppFunctions integration with Gemini is in a private preview with trusted testers"; only a limited number of apps and system agents can reach the full pipeline | https://developer.android.com/ai/appfunctions |
@@ -67,7 +67,7 @@ Read in this order: `CLAUDE.md`, `AGENTS.md`, `CONTEXT.md` (the glossary: use it
 
 **Muviss toolchain on develop** (checked 2026-11-02): AGP 9.2.1 with **built-in Kotlin** (no `kotlin-android` plugin), Kotlin 2.4.21, Compose Multiplatform 1.12.2, Koin 4.2.2,
 Gradle wrapper **9.8.2** (CLAUDE.md still mentions 9.4: stale), `compileSdk 37 / targetSdk 36 / minSdk 24`, Java 11 source level, daemon JDK Corretto 21.
-**KSP is not used anywhere in the repo yet.**
+**KSP is applied only in `:app:androidApp`, for the AppFunctions compiler.**
 
 ## 4. Where it goes and how to wire it
 
@@ -114,9 +114,9 @@ KSP generates the concrete `MuvissAppFunctionService` and `assets/muviss_app_fun
 (`com.codingpit.muviss.appfunctions.BaseMuvissAppFunctionService#getWatchNext`), not the generated one.
 
 ### 4.3 Build wiring checklist
-1. `gradle/libs.versions.toml`: add `ksp` (plugin) and `appfunctions = "1.0.0-beta01"` with `androidx-appfunctions` and `androidx-appfunctions-compiler`. Comment why they are Android-only.
+1. `gradle/libs.versions.toml`: add `ksp` (plugin) and `appfunctions = "1.0.0"` with `androidx-appfunctions` and `androidx-appfunctions-compiler`. Comment why they are Android-only.
 2. `app/androidApp/build.gradle.kts`: apply the KSP plugin, `implementation(libs.androidx.appfunctions)`, `ksp(libs.androidx.appfunctions.compiler)`, and
-   `ksp { arg("appfunctions:aggregateAppFunctions", "true") }`.
+   No `aggregateAppFunctions` option: it is not set in 1.0.0 and must not be added (see section 2).
    **Open technical risk: pick a KSP version that works with Kotlin 2.4.21 + AGP 9.2.1 built-in Kotlin, the configuration cache and the build cache.** Evidence from our demo (private repo
    `juanjecilla/DevfestOurense26`): KSP **2.3.12** with Kotlin 2.4.20 and AGP 9.1.1 built-in Kotlin built and ran fine (alpha10), but that is not this exact combination.
 3. `AndroidManifest.xml`: a `<service>` named after the **generated** class, `android:exported="true"`, `android:permission="android.permission.BIND_APP_FUNCTION_SERVICE"`,
@@ -172,7 +172,7 @@ Private repo `juanjecilla/DevfestOurense26` (checked 2026-11-02; ask the owner f
 - The index document type is `AppFunctionStaticMetadata-<package>`; the service registers a few seconds after boot ("Can't find service: app_function" if asked too early).
 - Error codes seen over adb: 1001 invalid argument, 1002 function disabled, 1500 element not found, 1501 limit exceeded.
 - Force-stopping the app and calling a function wakes the process: nothing to do on our side except Koin being up (it is).
-- Official upgrade steps to beta01 (skill reference `migrate-to-service-entry-point.md`, section "Upgrade to 1.0.0-beta01", checked 2026-11-02) apply if you copy older snippets.
+- Snippets from beta01 do not apply to 1.0.0. Do not copy the `aggregateAppFunctions` option from them; the build does not set it. The skill's "Upgrade to 1.0.0-beta01" guide (checked 2026-11-02) is history for the same reason.
 
 ## 7. Test plan
 
@@ -190,7 +190,7 @@ Private repo `juanjecilla/DevfestOurense26` (checked 2026-11-02; ask the owner f
 - [ ] Nine functions of section 5, no more; none destructive; ids as strings; fixed-text errors; no `e.message`.
 - [ ] `docs/PRIVACY.md` updated in the implementation PR, before release: it says only you, or whoever has your device or your device backup, can see the library, and these functions hand that data to an assistant that may process it remotely.
 - [ ] AppFunctions integration only in `:app:androidApp`; no AppFunctions dependency or integration code in `commonMain`. Shared API, domain and database changes the plan needs are allowed; `verifyModuleGraph` green.
-- [ ] KSP + `appfunctions 1.0.0-beta01` wired; `aggregateAppFunctions` set; manifest, `app_metadata.xml` (`appfn:instructions`), R8 `-keep` in place.
+- [ ] KSP + `appfunctions 1.0.0` wired; no `aggregateAppFunctions` option; manifest, `app_metadata.xml` (`appfn:instructions`), R8 `-keep` in place.
 - [ ] `./gradlew spotlessCheck detekt build allMetadataJar` green; `regenerateOssLicenses` committed; lint clean.
 - [ ] Unit tests added; function list and execute verified on an Android 17 device (debug **and** minified release), or an issue says it was not.
 - [ ] PR titled `feat(appfunctions): …` with `Notes: none` trailer and the `no-landing` label (if the owner agrees); issue opened for the landing copy.

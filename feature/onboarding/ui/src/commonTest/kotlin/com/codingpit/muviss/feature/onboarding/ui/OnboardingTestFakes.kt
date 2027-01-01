@@ -48,6 +48,11 @@ internal class FakeSettingsApi : SettingsApi {
     val deviceBackup = MutableStateFlow(false)
     var osAnswer = true
 
+    /** The region the Taste page offers services for; a fake device in [serviceRegion]. */
+    var serviceRegion = "US"
+
+    override fun deviceServiceRegion(): String = serviceRegion
+
     override fun observeThemeMode(): Flow<ThemeMode> = flowOf(ThemeMode.SYSTEM)
 
     override fun observeNotificationsEnabled(): Flow<Boolean> = notifications
@@ -121,7 +126,18 @@ internal class FakeTasteProfileApi : TasteProfileApi {
     /** When set, a write waits here before it lands, so a test can leave the page while it is in flight. */
     var gate: CompletableDeferred<Unit>? = null
 
+    /** What TMDB's live catalogue lists for the region, for "More services" (#1286). */
+    var catalogue: List<TasteItem> = emptyList()
+
+    /** The region the last catalogue request asked for. */
+    var requestedRegion: String? = null
+
     override fun observe(): Flow<List<TasteItem>> = liked
+
+    override suspend fun catalogueServices(region: String): List<TasteItem> {
+        requestedRegion = region
+        return catalogue
+    }
 
     override suspend fun setLiked(item: TasteItem, liked: Boolean): Boolean {
         gate?.await()
