@@ -55,9 +55,9 @@ expect fun newTransactionThreadDispatcher(): CoroutineDispatcher
  * dispatcher, collects a `Flow`, takes a `Mutex` or delays must run through [TransactionThread.runInTransaction].
  *
  * Inside such a body, SQL must stay on the transaction thread, or be started through `AppDispatchers.io`, which
- * [TransactionAwareDispatcher] sends to the open transaction's thread. SQL started under any other dispatcher, such as
- * `Dispatchers.Default`, is outside the transaction on desktop (JVM), where it runs on a thread with its own connection
- * and cannot see the transaction's uncommitted writes. On JS and Wasm the transaction thread is `Dispatchers.Default`
+ * [TransactionAwareDispatcher] sends to the open transaction's thread. SQL started under a dispatcher that moves work
+ * to another thread, such as `Dispatchers.Default`, is outside the transaction on desktop (JVM), where it runs on a
+ * thread with its own connection and cannot see the transaction's uncommitted writes. On JS and Wasm the transaction thread is `Dispatchers.Default`
  * and the web worker runs every statement on one database connection, so SQL started there joins the open transaction
  * and is rolled back with it. The body itself resumes on the transaction thread once the `withContext` call returns.
  */
