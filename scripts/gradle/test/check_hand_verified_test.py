@@ -8,6 +8,7 @@ import io
 import os
 import tempfile
 import unittest
+import unittest.mock
 import xml.etree.ElementTree as ET
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -332,6 +333,29 @@ class CheckHandVerifiedTest(unittest.TestCase):
             with self.subTest(name):
                 with self.assertRaisesRegex(ValueError, r"pins.txt:2:"):
                     checker.read_pins(self.write("pins.txt", text))
+
+    def test_versions_of_strips_a_trailing_note_and_carriage_return(self):
+        # The shell reads the pins through --versions; a `#note` or a CRLF must not leak into the version,
+        # or the Binaryen archive names are built wrong and each one warns as missing.
+        path = self.write("pins.txt", "kotlin 2.4.21\r\ncom.github.webassembly:binaryen 130#note\r\ncom.github.webassembly:binaryen 129\r\n")
+        self.assertEqual(["129", "130"], checker.versions_of("com.github.webassembly:binaryen", path))
+        self.assertEqual([], checker.versions_of("com.github.webassembly:absent", path))
+
+    def test_the_cli_prints_the_shared_reader_versions_one_per_line(self):
+        path = self.write("pins.txt", "kotlin 2.4.21\r\ncom.github.webassembly:binaryen 130#note\r\n")
+        out = io.StringIO()
+        with unittest.mock.patch.object(checker, "PINS", path), contextlib.redirect_stdout(out):
+            code = checker.main(["--versions", "com.github.webassembly:binaryen"])
+        self.assertEqual(0, code)
+        self.assertEqual("130\n", out.getvalue())
+
+    def test_update_verification_reads_the_pins_through_the_checker(self):
+        # Guards the shell side (#1421 review): the binaryen loop must take its versions from the checker's
+        # reader, not from its own awk over the pins file, which keeps `#note` and CRLF.
+        with open(os.path.join(SCRIPTS, "update-verification.sh"), encoding="utf-8") as f:
+            script = f.read()
+        self.assertIn("check-hand-verified.py --versions com.github.webassembly:binaryen", script)
+        self.assertNotIn("hand-verified-pins.txt", script)
 
     def test_the_repository_files_pass_the_check(self):
         # What verification-test.sh guards: the checked-in metadata has no stale hand-verified checksum.

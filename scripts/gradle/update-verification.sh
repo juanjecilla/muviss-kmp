@@ -204,7 +204,8 @@ fi
 # CI host that resolves the macOS x86_64 one (#1157); say so when a --prune left any of them out.
 # The versions come from the pins, not a literal, so a Binaryen bump warns about its archives (#1401). The
 # aarch64-linux one is hand-verified (no leg writes it), so a --prune that drops it is named here too.
-for version in $(awk '$1 == "com.github.webassembly:binaryen" { print $2 }' scripts/gradle/hand-verified-pins.txt); do
+binaryen_versions="$(python3 -I scripts/gradle/check-hand-verified.py --versions com.github.webassembly:binaryen)" || exit 1
+for version in $binaryen_versions; do
   for binaryen in binaryen-$version-arm64-macos binaryen-$version-x86_64-linux binaryen-$version-x86_64-macos \
     binaryen-$version-x86_64-windows binaryen-$version-aarch64-linux; do
     grep -q "<artifact name=\"$binaryen.tar.gz\">" gradle/verification-metadata.xml ||

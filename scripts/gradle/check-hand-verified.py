@@ -321,7 +321,27 @@ def check(metadata_path, toml_path, prune=False, pins_path=PINS):
     return 1 if problems else 0
 
 
+def versions_of(tool, path=PINS):
+    """The versions the pins file lists for `tool` (`group:name`), sorted. Same reader as `check`, so a
+    `#note` or a CRLF line reads the same way for update-verification.sh as for this check."""
+    _, tools = read_pins(path)
+    return sorted(tools.get(tool, ()))
+
+
 def main(argv):
+    if argv[:1] == ["--versions"]:
+        # Prints one version per line for update-verification.sh. Errors go to stderr so the caller's
+        # command substitution captures only the versions.
+        if len(argv) != 2:
+            sys.exit("usage: check-hand-verified.py --versions <group:name>")
+        try:
+            versions = versions_of(argv[1])
+        except ValueError as error:
+            print(f"::error::{error}", file=sys.stderr)
+            return 1
+        for version in versions:
+            print(version)
+        return 0
     prune = "--prune" in argv
     args = [a for a in argv if a != "--prune"]
     if len(args) != 2:
