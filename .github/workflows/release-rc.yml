@@ -166,8 +166,27 @@ jobs:
           RETIRED=$(ruby fastlane/release_promote.rb ios-retired "$VERSION" 2>/dev/null) || RETIRED=false
           echo "retired=$RETIRED" >> "$GITHUB_OUTPUT"
 
-  build:
+  # A build with sync on needs a project that has the columns it sends (#1974), so this runs before either platform
+  # builds or uploads anything. Without the two Supabase secrets it passes with a notice. After a failure, fix the
+  # project and re-run the failed jobs: the candidate keeps its tag.
+  sync-schema:
     needs: tag
+    if: needs.tag.outputs.tag != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check the Supabase schema
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+        run: scripts/release/check-sync-schema.sh
+
+  build:
+    needs: [tag, sync-schema]
     if: needs.tag.outputs.tag != ''
     uses: ./.github/workflows/android-release-build.yml
     with:
@@ -276,12 +295,12 @@ jobs:
           fi
 
   # The iOS release candidate (WS3, ADR 0033): the same RC, archived and uploaded
-  # to TestFlight's internal testers. It needs only the tag, not the Android
-  # build, so a failure on either side leaves the other standing. Until the
+  # to TestFlight's internal testers. It needs the tag and the schema gate, not the
+  # Android build, so a failure on either side leaves the other standing. Until the
   # Apple credentials exist (scripts/release/apple-setup.sh) it skips with a
   # notice rather than failing the RC.
   ios:
-    needs: tag
+    needs: [tag, sync-schema]
     if: needs.tag.outputs.tag != '' && needs.tag.outputs.ios_retired != 'true'
     runs-on: macos-15
     timeout-minutes: 75

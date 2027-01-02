@@ -2894,6 +2894,25 @@ fails; background workers use the stored copy and never fetch. Release builds on
 `SUPABASE_URL` and `SUPABASE_ANON_KEY` secrets are set, and those are added only
 after `docs/PRIVACY.md` and `docs/store/DATA_SAFETY.md` describe sync.
 
+**Migrate the Supabase project before you add those two secrets** (#1974). The
+app sends `collection_entry.genre_ids` on every push, and a project without that
+column refuses the whole chunk. The `sync-schema` job
+(`scripts/release/check-sync-schema.sh`) checks it before anything is built: in
+`release-rc.yml` ahead of the Android and iOS candidates, and in `release.yml`
+ahead of the desktop installers and the dispatch build. It makes two reads with
+the anon key and asks for no rows.
+
+- Neither secret set: it passes with a "not checked" notice.
+- Column missing: it fails. Apply every pending migration in
+  `supabase/migrations/` to the project, not only that one, then re-run the
+  failed jobs; the candidate keeps its tag.
+- Only one secret set, the project down, a request the gateway refuses, or any
+  other answer: it fails too, because it cannot tell. The log gives the HTTP
+  status or error code only, never the URL or the key.
+
+It checks that one column. It does not check the other migrations, and it does
+not prove the key is valid: a local stack answers the same to a wrong one.
+
 ## 13. Feature Request form (Tally) — EPIC 53 / issue #447
 
 The **Request a feature** row in Settings > About is built in but **dark**: it only appears once the app has a form URL. See ADR 0035. Owner steps, once:

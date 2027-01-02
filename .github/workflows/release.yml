@@ -206,9 +206,30 @@ jobs:
   # promotes beta → production itself, in the same run and before any newer
   # version takes the beta track, so the two can never race for it.
 
+  # The installers are built here with the Supabase secrets of the day, so they get the candidate's schema check again
+  # (#1974, scripts/release/check-sync-schema.sh). Nothing is promoted here that was not checked as a candidate. It does
+  # not need `tag`: on a dispatch that job is skipped, and the skip would carry on to android-dispatch.
+  sync-schema:
+    if: >-
+      github.event_name == 'workflow_dispatch' || (github.event.pull_request.merged &&
+      (startsWith(github.head_ref, 'release/') || startsWith(github.head_ref, 'hotfix/')))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check the Supabase schema
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+        run: scripts/release/check-sync-schema.sh
+
   # On dispatch, build the AAB alone (no upload) so the release path can be
   # exercised without a version.
   android-dispatch:
+    needs: sync-schema
     if: github.event_name == 'workflow_dispatch'
     uses: ./.github/workflows/android-release-build.yml
     with:
@@ -223,8 +244,9 @@ jobs:
   # means a broken MSI leg does not take the DMG and DEB down with it. Every
   # installer is unsigned/unnotarized (#39, #179).
   desktop-release:
-    needs: tag
-    if: always() && (needs.tag.result == 'success' || github.event_name == 'workflow_dispatch')
+    needs: [tag, sync-schema]
+    # always() drops the wait for a green `needs`, so the gate's result is asked for by name.
+    if: always() && needs.sync-schema.result == 'success' && (needs.tag.result == 'success' || github.event_name == 'workflow_dispatch')
     strategy:
       fail-fast: false
       matrix:
