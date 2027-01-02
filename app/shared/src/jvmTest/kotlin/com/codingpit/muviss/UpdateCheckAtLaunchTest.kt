@@ -8,6 +8,9 @@ import androidx.compose.ui.test.isRoot
 import androidx.compose.ui.test.v2.runComposeUiTest
 import com.codingpit.muviss.core.common.AppClock
 import com.codingpit.muviss.core.common.SystemClock
+import com.codingpit.muviss.core.common.remoteconfig.DefaultsRemoteConfig
+import com.codingpit.muviss.core.common.remoteconfig.RemoteConfig
+import com.codingpit.muviss.core.common.remoteconfig.RemoteValues
 import com.codingpit.muviss.core.common.secrets.InMemorySecretStore
 import com.codingpit.muviss.core.common.secrets.SecretStore
 import com.codingpit.muviss.core.database.DatabaseDriverFactory
@@ -15,6 +18,7 @@ import com.codingpit.muviss.di.appModules
 import com.codingpit.muviss.di.dropSharedSingletons
 import com.codingpit.muviss.feature.settings.data.SqlDelightUpdateNoticeStore
 import com.codingpit.muviss.feature.settings.domain.LatestReleaseSource
+import com.codingpit.muviss.feature.settings.domain.SettingsRepository
 import com.codingpit.muviss.feature.settings.domain.UpdateNoticeStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
@@ -78,6 +82,8 @@ class UpdateCheckAtLaunchTest {
                 appModules + module {
                     single { DatabaseDriverFactory(directory) }
                     single<SecretStore> { InMemorySecretStore() }
+                    // A checkout or CI job with keys set must reach no real service from here.
+                    single<RemoteConfig> { DefaultsRemoteConfig(RemoteValues(byokEnabled = false)) }
                     single<AppClock> {
                         object : AppClock by SystemClock() {
                             override fun nowEpochMs(): Long = nowMs
@@ -96,6 +102,8 @@ class UpdateCheckAtLaunchTest {
             )
         }.koin
         store = koin.get<UpdateNoticeStore>() as RecordingStore
+        // Same reason: the failed check is reported, and a build with a DSN would send it.
+        runBlocking { koin.get<SettingsRepository>().setCrashReportsEnabled(false) }
     }
 
     @AfterTest
