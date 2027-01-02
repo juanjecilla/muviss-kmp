@@ -321,8 +321,8 @@ module ReleaseMerge
     # a reason that names the move. With `branch:` and `head:`, origin's branch
     # must still be at head, read in the same ls-remote just before the push: a
     # union of an approved head is not pushed once the branch has moved past it
-    # (#1331 review). Not atomic with the push; the narrower window is recorded
-    # in the issue that tracks an atomic guard.
+    # (#1331 review). Not atomic with the push: docs/RELEASING.md, "A release
+    # branch conflicts with main", records the window that is left (#1393).
     def push_main(sha, expected:, branch: nil, head: nil)
       refs = ["refs/heads/main"]
       refs << "refs/heads/#{branch}" if branch

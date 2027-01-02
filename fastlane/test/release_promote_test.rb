@@ -196,7 +196,7 @@ class FakeGit
   # #712: the merge check. Clean unless a path is set in conflict_paths; the
   # merge commit is built (and so pushable) only when every path is allow-listed.
   attr_accessor :conflict_paths, :merge_sha, :conflicts_error, :push_error
-  attr_reader :pushed
+  attr_reader :pushed, :push_guards
 
   def main_sha
     "main-sha"
@@ -214,9 +214,10 @@ class FakeGit
     { conflicts: @conflict_paths, commit: blocked.empty? ? @merge_sha : nil }
   end
 
-  def push_main(sha, expected:)
+  def push_main(sha, expected:, branch: nil, head: nil)
     raise @push_error if @push_error
 
+    (@push_guards ||= []) << [branch, head]
     @pushed << [sha, expected]
   end
 
@@ -627,6 +628,60 @@ class ReleasePromotionTest < Minitest::Test
     assert_equal :done, outcome.status, outcome.reasons.join("; ")
     assert_equal [["merge-sha", "sha-1.1.0-rc3"]], @git.verified.map { |c, _m, h| [c, h] }
     assert_equal [["merge-sha", "main-sha"]], @git.pushed
+  end
+
+  # #1393: the push names the branch and the head the union was built from, so push_main re-reads both.
+  def test_the_union_push_asks_for_the_release_branch_to_still_be_at_the_head
+    beta_1_1_0_gated
+    refuse_as_not_mergeable!
+    @git.conflict_paths = ["CHANGELOG.md"]
+    run_on(Date.new(2026, 10, 25))
+    assert_equal [["release/1.1.0", "sha-1.1.0-rc3"]], @git.push_guards
+  end
+
+  def test_a_branch_that_moved_before_the_push_holds_and_records_nothing
+    beta_1_1_0_gated
+    refuse_as_not_mergeable!
+    @git.conflict_paths = ["CHANGELOG.md"]
+    @git.push_error = ReleaseMerge::BranchMoved.new("release/1.1.0 is at someone-else, not sha-1.1.0-rc3")
+    outcome = outcome_for(run_on(Date.new(2026, 10, 25)), "1.1.0")
+    assert_equal :held, outcome.status
+    assert_includes outcome.reasons.join, "release/1.1.0 moved"
+    assert_includes outcome.reasons.join, "nothing was pushed"
+    refute_includes outcome.reasons.join, "someone-else", "the new head's sha is not printed"
+    assert_equal [], @play.calls
+    assert_equal "beta", state_of("1.1.0")["stage"]
+    assert_nil state_of("1.1.0")["merged_on"]
+  end
+
+  # The real adapter must hand both to ReleaseMerge, not only the fake accept them.
+  def test_the_git_adapter_refuses_a_push_once_the_release_branch_has_moved
+    Dir.mktmpdir do |root|
+      origin = File.join(root, "origin")
+      clone = File.join(root, "clone")
+      git = lambda do |*args|
+        out, err, status = Open3.capture3("git", "-c", "user.email=t@example.com", "-c", "user.name=test",
+                                          "-c", "commit.gpgsign=false", *args)
+        raise "git #{args.join(' ')}: #{err}" unless status.success?
+
+        out.strip
+      end
+      git.call("init", "-q", "--bare", "-b", "main", origin)
+      git.call("clone", "-q", origin, clone)
+      Dir.chdir(clone) do
+        git.call("commit", "-q", "--allow-empty", "-m", "base")
+        base = git.call("rev-parse", "HEAD")
+        git.call("commit", "-q", "--allow-empty", "-m", "head")
+        head = git.call("rev-parse", "HEAD")
+        git.call("commit", "-q", "--allow-empty", "-m", "later")
+        git.call("push", "-q", "origin", "#{base}:refs/heads/main", "HEAD:refs/heads/release/1.1.0")
+
+        assert_raises(ReleaseMerge::BranchMoved) do
+          ReleasePromotionAdapters::Git.new.push_main(head, expected: base, branch: "release/1.1.0", head: head)
+        end
+        assert_equal base, git.call("ls-remote", "origin", "refs/heads/main").split.first
+      end
+    end
   end
 
   # ---- main carries what the RC was not built from (#1332) ----------------
