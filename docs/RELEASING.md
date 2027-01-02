@@ -1403,13 +1403,53 @@ It promotes from beta, or from internal when the approved RC never went to beta
 (a hotfix, or a version shipped ahead of its Sunday). A release with no RC fails
 at the tag step.
 
+### Requiring the migration-order check on main (owner, once)
+
+For a repository whose `main` ruleset already exists. Run it only after `main`
+carries the `migration-order` job of `pr-guards.yml`: a release or hotfix
+branch made without the job never reports the check, and a required check that
+never reports holds the PR (and Ship release) for good. Once `main` has the job,
+a PR that merges cleanly runs it, whatever its branch was cut from. The command
+checks this itself and changes nothing otherwise. It appends one context and
+sends the rest of the ruleset back as read, so the bypass actors stay.
+
+```bash
+(
+set -euo pipefail
+repo=juanjecilla/muviss-kmp
+check="Migrations sort after main's newest"
+
+# Refuses until main has the job: before that, some release and hotfix PRs never report the check.
+gh api -H 'Accept: application/vnd.github.raw' "repos/$repo/contents/.github/workflows/pr-guards.yml?ref=main" \
+  | grep -xF "    name: $check" >/dev/null \
+  || { echo "STOP: main's pr-guards.yml has no '$check' job yet (or could not be read). Nothing changed."; exit 1; }
+
+id="$(gh api "repos/$repo/rulesets" --jq '.[] | select(.name=="main" and .target=="branch") | .id')"
+[ -n "$id" ] || { echo "STOP: no 'main' ruleset. Nothing changed."; exit 1; }
+before="$(mktemp)"
+gh api "repos/$repo/rulesets/$id" >"$before"
+echo "current ruleset saved to $before"
+
+# Changes the live ruleset: only appends one required context; bypass actors and other rules are sent back as read.
+jq --arg check "$check" '
+  {name, target, enforcement, conditions, bypass_actors, rules}
+  | (.rules[] | select(.type=="required_status_checks") | .parameters.required_status_checks)
+    |= (if any(.context == $check) then . else . + [{context: $check}] end)' "$before" \
+  | gh api -X PUT "repos/$repo/rulesets/$id" --input - >/dev/null
+
+gh api "repos/$repo/rulesets/$id" --jq '
+  (.rules[] | select(.type=="required_status_checks") | .parameters.required_status_checks[].context),
+  (.bypass_actors[] | "bypass: \(.actor_type) \(.actor_id)")'
+)
+```
+
 ### Branch protection
 
 Rulesets (applied by `scripts/release/owner-setup.sh`), admins may bypass:
 
 - **main**: PR, 1 approval, merge commits only, checks `build`, `desktop`, `ios`,
   `Release tooling tests`, `PRs into main come from release/* or hotfix/*`,
-  `Release notes are final`. The `muviss-release` App is a **bypass actor** here:
+  `Release notes are final`, `Migrations sort after main's newest`. The `muviss-release` App is a **bypass actor** here:
   the Sunday step merges the release PR as the App, without a CodeRabbit approval
   (ADR 0030). Its gates, not the approval, are what stand in for it.
 - **develop**: PR, 1 approval, squash or merge, checks `build`, `desktop`, `ios`,
@@ -1440,9 +1480,10 @@ It runs in three places, each with its own base:
   their own tip.
 - **A pull request into main** (pr-guards.yml's `migration-order` job, always on
   for `main`): the release PR is checked against `origin/main` on its own, rather
-  than only when the supabase lane happens to run. This is a status, not a
-  required check: main's ruleset does not list it, so a release PR whose check
-  fails can still be merged (#1396).
+  than only when the supabase lane happens to run. `owner-setup.sh` lists it as
+  a required check of main's ruleset (#1396). The wizard only creates a missing
+  ruleset, so an existing one needs the one-time step in **Requiring the
+  migration-order check on main** below.
 - **A push** to develop, main, `release/*` or `hotfix/*` (ci.yml, `--push`): the
   base is the branch's tip before the push (`github.event.before`), so every
   commit in a multi-commit push is judged against what the branch had. A new
@@ -1461,10 +1502,10 @@ Limits, so nobody reads more into it than it checks:
   not require branches to be up to date (`strict_required_status_checks_policy:
   false`), so a PR can merge on a green run taken before a newer migration landed.
   The push check then fails develop's CI run, and the owner renames the file in a
-  new PR. Nothing stops a bad migration reaching production today: the release
-  PR's check is not required on main (#1396), and the automatic Sunday promotion
-  does not wait for it (#1395). The develop check only makes the drift visible
-  early. A strict ruleset would prevent the develop case, and this change does
+  new PR. The required check on main does not stop every path to production:
+  the automatic Sunday promotion merges as a bypass actor and does not wait for
+  it (#1395), and admins can bypass it too. The develop check only makes the
+  drift visible early. A strict ruleset would prevent the develop case, and this change does
   not touch rulesets.
 - **It judges file names, not contents or applied state.** It cannot tell that a
   migration was applied by hand to a hosted database. The pgTAP job checks the
