@@ -71,7 +71,7 @@ Marking the rows a device holds as deleted is not enough: an outcome recorded of
 
 - Every reader applies the rule when it reads. The tables drain one after another, so an outcome can be applied before or after the marker that covers it.
 - After all tables have drained, reconciliation marks covered rows as deleted, so the server copy and the export agree with what the person was told. Until then, the export writes a covered row as deleted.
-- A second forget moves the marker later. It never moves back: the server discards a strictly older write (ADR 0020), so two devices that forget offline converge on the later time.
+- A second forget moves the marker later. On the server it never moves back: a strictly older write is discarded (ADR 0020), so two devices that forget offline converge on the later time. A fast device's own copy can move back: the server clamps its marker, and the next pull replaces the clean local copy with the lower value, which stops that device's clock from hiding later picks.
 
 **Clocks.** `server_seq` cannot say what "before" means. It orders arrival: an old offline outcome pushed after the forget gets a higher value than the marker, and a forget made offline and pushed late gets a higher value than picks made after it. It is used only to deliver the marker, like any other row. "Before" compares two device clocks (ADR 0020), so the writes are kept monotonic where a device knows enough to do it:
 
@@ -82,7 +82,7 @@ Marking the rows a device holds as deleted is not enough: an outcome recorded of
 
 **What clocks can still get wrong.** These are accepted by this design, not solved:
 
-- An outcome recorded before the forget, on a device whose clock is ahead of the forgetting device's by more than the time between the two, still counts if that device had not synced it. The server does not clamp `decidedAtEpochMs`.
+- An outcome recorded before the forget, on a device whose clock is ahead of the forgetting device's by more than the time between the two, still counts if the forgetting device had not received it. The server does not clamp `decidedAtEpochMs`.
 - An outcome recorded after the forget is ignored if its device had not yet pulled the marker and its clock is behind by more than the time between the two.
 
 A stricter rule would avoid clocks: each outcome records the marker its device held, and counts only if that is the current one. It would also ignore every pick made after the forget on a device that had not pulled the marker yet, which goes further than "recorded before it". It is not proposed.
@@ -125,7 +125,7 @@ This needs the `docs/PRIVACY.md` sync paragraph to name the new tables, and the 
 
 - Migration test: `N.sqm` produces the `N+1.db` fixture; `verifyMigrations` green.
 - Shape tests: `ExportShapeTest`, `SyncChangeSetShapeTest` updated deliberately; a backup written before the change still restores.
-- Erase test: Delete all data leaves zero `pickOutcome` rows and no suggestion.
+- Erase test: Delete all data leaves zero `pickOutcome` and `pickForget` rows and no suggestion.
 - Engine tests on `commonTest` with `underscore_case` names (CLAUDE.md, Kotlin/Native): decay half-life; the 5-outcome and 3-session gates; one session cannot suggest; an Add offsets a refusal and does not veto (five refusals plus one Add: suggested at net −4); an unmapped refusal adds no genre evidence; Not now and question skip write nothing.
 - A soft-delete test: a "forget" tombstone is read as absent everywhere (`deleted = 0`).
 - Reset marker tests with two devices: an unsynced older outcome arriving after the forget is ignored, in either apply order; a pick made after pulling the marker counts on a slow clock; two offline forgets keep the later time; Delete all data writes no marker, and signing in again still ignores the covered outcomes; restoring an older backup revives nothing while a marker exists.
@@ -147,14 +147,14 @@ Option 1 now, which is what v1 already does. When the owner wants adaptation, bu
 
 1. **Genre or title?** Does Not for me mean "not this title" (current Skip) or "not this kind" (what suggestions assume)? Most refusals are probably title-level, and a genre suggestion over-reads them. The owner should decide before any build.
 2. **Triage Skips.** Should Triage's own skips count? They are data-less today; counting them needs forward-only genre snapshots, so the history starts at the release, not at install.
-3. **Sync of outcomes.** Synced (recommended) or per device like Muted Genres were until #644? A per-device table would make a new phone start with no evidence, which is arguably right: the evidence is about the device's picks.
+3. **Sync of outcomes.** Synced (recommended) or per device like Muted Genres were until #644? A per-device table would make a new phone start with no evidence, which is arguably right: the evidence is about the device's picks. The reset-marker decision (open question 9) assumes synced outcomes; per-device outcomes would need no marker.
 4. **Window and prune.** 90-day half-life, pruned after how long? Pruning a synced table needs a tombstone policy; a longer window keeps more evidence and more stored data.
 5. **Exposure bias.** Add and Not for me are only observed on picks the ranker chose. A genre it never offers is never judged. Accepting that is reasonable for mute suggestions (the person is not asked about unseen genres) but it means a genre can be suppressed by the ranker's own choices. Is that acceptable?
 6. **Analytics for tuning.** The thresholds above are guesses. Tuning needs aggregate, opt-in data that does not exist (#29 has no decision). Is "tune by inspection" acceptable for a post-v1 feature?
 7. **Question skips.** Confirm they are not signals (the owner's list had "skip").
 8. **Timing of the Taste Profile rule.** CONTEXT forbids inference into the Taste Profile. Does the owner want that rule restated for "suggestions" explicitly, so a future suggestion to *like* is not argued from it?
 9. **Forget across devices.** Decided 2027-01-02: an account-wide reset marker ([Forgetting across devices](#forgetting-across-devices), #1933, #1934).
-10. **Where suggestion dismissals live.** A dismissal needs a record so the suggestion does not return. The note names no table. Per-device storage (like Muted Genres until #644) would let the same suggestion return on another device; a synced table would be a second new table beside `pickOutcome`. Sync, export and erase of dismissals follow the choice. Not decided; tracked in #2063.
+10. **Where suggestion dismissals live.** A dismissal needs a record so the suggestion does not return. The note names no table. Per-device storage (like Muted Genres until #644) would let the same suggestion return on another device; a synced table would be a third new table beside `pickOutcome` and `pickForget`. Sync, export and erase of dismissals follow the choice. Not decided; tracked in #2063.
 11. **Genres on a forgotten outcome.** Forget marks the row deleted and leaves its genres in place, so the synced deletion record keeps them (the privacy draft says so). The alternative clears genres in the same write. A device that receives that write drops them, but an offline device keeps its local copy until it syncs, so the redaction reaches other devices only through sync. Not decided; tracked in #2063.
 12. **A marker made before adoption or a merge.** The first sync of a database with no owner, and `MergeLocalDataIntoAccount`, upload local rows. A local marker would go with them and hide the target account's earlier outcomes. Is that wanted, or should neither upload it? Not decided; tracked in #2063.
 
