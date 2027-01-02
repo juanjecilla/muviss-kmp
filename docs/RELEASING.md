@@ -446,7 +446,8 @@ an approval and a snapshot from different attempts ever reach it.
     **not** wait for the release PR's own checks: the release App's bypass skips
     them, and the branch head's CI, which ran on the push, is the gate (#351).
     Some `main` checks run only on PR events (`Release notes are final`, `PRs
-    into main come from release/*`, `Release tooling tests`), so on the Sunday
+    into main come from release/*`, `Release tooling tests`, `Migrations sort
+    after main's newest`), so on the Sunday
     path they are skipped too; generated notes never carry `DRAFT:`, and
     nothing on that path reads the notes;
   - the Sentry crash gate (`fastlane/sentry_gate.rb`) finds an unhandled issue
@@ -1419,7 +1420,6 @@ set -euo pipefail
 repo=juanjecilla/muviss-kmp
 check="Migrations sort after main's newest"
 
-# Refuses until main has the job: before that, some release and hotfix PRs never report the check.
 gh api -H 'Accept: application/vnd.github.raw' "repos/$repo/contents/.github/workflows/pr-guards.yml?ref=main" \
   | grep -xF "    name: $check" >/dev/null \
   || { echo "STOP: main's pr-guards.yml has no '$check' job yet (or could not be read). Nothing changed."; exit 1; }
@@ -1430,7 +1430,6 @@ before="$(mktemp)"
 gh api "repos/$repo/rulesets/$id" >"$before"
 echo "current ruleset saved to $before"
 
-# Changes the live ruleset: only appends one required context; bypass actors and other rules are sent back as read.
 jq --arg check "$check" '
   {name, target, enforcement, conditions, bypass_actors, rules}
   | (.rules[] | select(.type=="required_status_checks") | .parameters.required_status_checks)
@@ -1449,7 +1448,8 @@ Rulesets (applied by `scripts/release/owner-setup.sh`), admins may bypass:
 
 - **main**: PR, 1 approval, merge commits only, checks `build`, `desktop`, `ios`,
   `Release tooling tests`, `PRs into main come from release/* or hotfix/*`,
-  `Release notes are final`, `Migrations sort after main's newest`. The `muviss-release` App is a **bypass actor** here:
+  `Release notes are final`, `Migrations sort after main's newest` (an existing
+  ruleset gets this last one only through the step above). The `muviss-release` App is a **bypass actor** here:
   the Sunday step merges the release PR as the App, without a CodeRabbit approval
   (ADR 0030). Its gates, not the approval, are what stand in for it.
 - **develop**: PR, 1 approval, squash or merge, checks `build`, `desktop`, `ios`,
@@ -1483,7 +1483,7 @@ It runs in three places, each with its own base:
   than only when the supabase lane happens to run. `owner-setup.sh` lists it as
   a required check of main's ruleset (#1396). The wizard only creates a missing
   ruleset, so an existing one needs the one-time step in **Requiring the
-  migration-order check on main** below.
+  migration-order check on main** above.
 - **A push** to develop, main, `release/*` or `hotfix/*` (ci.yml, `--push`): the
   base is the branch's tip before the push (`github.event.before`), so every
   commit in a multi-commit push is judged against what the branch had. A new
@@ -1505,8 +1505,7 @@ Limits, so nobody reads more into it than it checks:
   new PR. The required check on main does not stop every path to production:
   the automatic Sunday promotion merges as a bypass actor and does not wait for
   it (#1395), and admins can bypass it too. The develop check only makes the
-  drift visible early. A strict ruleset would prevent the develop case, and this change does
-  not touch rulesets.
+  drift visible early. A strict ruleset would prevent the develop case.
 - **It judges file names, not contents or applied state.** It cannot tell that a
   migration was applied by hand to a hosted database. The pgTAP job checks the
   chain on a fresh database, not the order on a database that already ran the
