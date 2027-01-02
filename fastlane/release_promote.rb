@@ -10,7 +10,8 @@
 #   ruby fastlane/release_promote.rb retire X.Y.Z BY_VERSION   X.Y.Z never reached production; BY_VERSION carries its changes (#1571)
 #     retire reads what production carries from Play and refuses when the version's code or a later one is there,
 #     and refuses while the iOS track is in production or in flight, or a release-rc.yml run of the version is
-#     unfinished (#1589). Run it from retire-release.yml, whose apply job is in the play-promote group (#1582).
+#     unfinished (#1589), and while BY_VERSION lacks a commit of the version (#1879, release_carriage.rb);
+#     --accept-not-carried=SHA[,SHA] accepts the named commits. Run it from retire-release.yml, whose apply job is in the play-promote group (#1582).
 #   ruby fastlane/release_promote.rb record-testflight vX.Y.Z-rcN   the iOS RC job uploaded it to TestFlight internal (#604)
 #   ruby fastlane/release_promote.rb record-rc vX.Y.Z-rcN          release-rc.yml tagged the candidate: the issue's "Latest RC" (#695)
 #   ruby fastlane/release_promote.rb rc-track VERSION release|hotfix   the Play track a new candidate goes to (none for a hotfix)
@@ -26,6 +27,7 @@ require "stringio"
 require "tmpdir"
 require_relative "release_stages"
 require_relative "release_merge"
+require_relative "release_carriage"
 require_relative "sentry_gate"
 require_relative "play_target"
 require_relative "app_store_connect"
@@ -262,7 +264,9 @@ class ReleasePromotion
   # counting it (both read the live stages). The issue closes with what is true: it never shipped, and its changes ship
   # in `by`. Not record_superseded, whose message says the release was replaced in production. The release branch is
   # not deleted here: that is a push to a release branch, which the owner does by hand.
-  def retire(version, by, ios_never_built: false)
+  #
+  # `accept_not_carried`: the full SHAs of commits of the version that `by` lacks and the operator accepts (#1879).
+  def retire(version, by, ios_never_built: false, accept_not_carried: [])
     return @out.puts("#{version} is #{by}'s own release; nothing to retire") if same_version?(version, by)
     raise ArgumentError, "#{by} must be a newer release than #{version}" unless Gem::Version.new(by) > Gem::Version.new(version)
 
@@ -331,6 +335,14 @@ class ReleasePromotion
     runs = @github.unfinished_rc_runs(version)
     raise "a release candidate run of #{version} is queued or running (#{runs.join(', ')}); nothing was retired. " \
           "Run retire again when it has finished" unless runs.empty?
+    # Compared after the runs: a commit pushed before that answer either has a run above or is on the branch read here. A
+    # recorded retirement was compared before it was saved, and its branch may be deleted by now, so it is not compared again.
+    if recovering
+      @out.puts("#{version}'s retirement is already recorded: its commits are not compared again") unless accept_not_carried.empty?
+    else
+      accepted = confirm_carried(version, by, accept_not_carried)
+      state = state.merge("not_carried" => accepted) unless accepted.empty?
+    end
     # The check above read the marker earlier, and an upload can land in between (record-testflight writes the marker
     # from the upload job). The merge keeps a newer testflight_rc and the furthest stage, so DONE would be written over
     # it: the marker is read again here, and a track that took an upload is not ended. Nothing closes the window
@@ -359,7 +371,9 @@ class ReleasePromotion
     recorded_by = recorded && recorded["retired_in"]
     raise "#{version}'s marker records #{recorded_by.inspect} as its replacement, not #{by}: another session retired it; " \
           "nothing was closed" unless recorded_by == by || recovery_of?(recorded, by)
-    @github.close_issue(issue["number"], "#{version} was retired without reaching production: its changes ship in #{recorded_by}. Closed.")
+    lacking = Array(recorded["not_carried"])
+    exception = lacking.empty? ? "" : ", except the commits accepted as not carried: #{lacking.join(', ')}"
+    @github.close_issue(issue["number"], "#{version} was retired without reaching production: its changes ship in #{recorded_by}#{exception}. Closed.")
     # The close is the last write this command makes, and a writer that read the marker before it can still write a whole
     # body over it (the lost update, #1596). Read it once more: a marker that no longer records the retirement fails the
     # job, visibly, rather than reporting a retirement that the production guard cannot see. The window after this read is
@@ -369,6 +383,45 @@ class ReleasePromotion
     raise "#{version} was closed, but its marker now records #{kept.inspect}, not #{recorded_by}: the retirement is not " \
           "durable and the production guard cannot see it. Run retire again to finish it, and check the release issue." \
       unless kept == recorded_by
+  end
+
+  # Refuses unless `by` carries every commit of the version (ReleaseCarriage), and returns the SHAs accepted as
+  # exceptions. An exception names a commit, never "all": one pushed after the operator looked is still refused, and so is
+  # a SHA that is not missing, which is a typo or an answer to another state. A comparison that cannot be made raises,
+  # whatever was accepted.
+  def confirm_carried(version, by, accepted)
+    result = @git.compare_carriage(version, by)
+    if result.branch_deleted
+      @out.puts("the release/#{version} branch is deleted: #{result.version_ref} stands for it, and a commit pushed after that candidate cannot be seen")
+    end
+    missing = result.missing.map(&:sha)
+    unknown = accepted - missing
+    raise "#{unknown.join(', ')}: accepted as not carried, but not among the commits #{by} lacks; nothing was retired" unless unknown.empty?
+
+    left = result.missing.reject { |commit| accepted.include?(commit.sha) }
+    unless left.empty?
+      list = left.map { |c| "- #{c.sha} #{c.subject}#{c.hint ? "\n  compare with #{c.hint}: its patch differs" : ''}" }
+      raise "#{by} does not carry #{left.size} commit#{left.size == 1 ? '' : 's'} of #{version} " \
+            "(#{result.version_ref} compared with #{result.by_ref}); nothing was retired.\n#{list.join("\n")}\n" \
+            "Forward each one into #{by}. If its change is there in another form, or is not wanted, accept every missing " \
+            "commit by name: --accept-not-carried=#{missing.join(',')}"
+    end
+    @out.puts(missing.empty? ? "#{result.by_ref} carries every commit of #{result.version_ref}" \
+                             : "accepted as not carried by #{result.by_ref}: #{missing.join(', ')}")
+    missing
+  end
+
+  ACCEPT_NOT_CARRIED = "--accept-not-carried".freeze
+
+  # The SHAs of --accept-not-carried=SHA[,SHA], [] without it. Full SHAs only, so an entry names one commit.
+  def self.accepted_commits(args)
+    given = args.select { |arg| arg.start_with?(ACCEPT_NOT_CARRIED) }
+    given.flat_map do |arg|
+      list = arg[/\A#{ACCEPT_NOT_CARRIED}=(\h{40}(?:,\h{40})*)\z/, 1]
+      raise ArgumentError, "#{ACCEPT_NOT_CARRIED} takes full commit SHAs: #{ACCEPT_NOT_CARRIED}=SHA[,SHA]" unless list
+
+      list.downcase.split(",")
+    end.uniq
   end
 
   # Whether the marker already records a retirement that this command finishes: the version is DONE with a replacement,
@@ -1096,6 +1149,11 @@ module ReleasePromotionAdapters
       names.uniq.select { |tag| tag.match?(/\Av#{Regexp.escape(version)}-rc\d+\z/) }.sort
     end
 
+    # What release `by` lacks of `version` (#1879). Raises when that cannot be read.
+    def compare_carriage(version, by)
+      ReleaseCarriage::Repo.new.compare(version, by)
+    end
+
     def sha_of(ref)
       Shell.capture("git", "rev-parse", "#{ref}^{commit}")
     end
@@ -1274,7 +1332,8 @@ if __FILE__ == $PROGRAM_NAME
     when "complete" then promotion.complete(args.fetch(0))
     when "record-production" then promotion.record_production(args.fetch(0))
     when "record-superseded" then promotion.record_superseded(args.fetch(0), args.fetch(1))
-    when "retire" then promotion.retire(args.fetch(0), args.fetch(1), ios_never_built: args.include?("--ios-never-built"))
+    when "retire" then promotion.retire(args.fetch(0), args.fetch(1), ios_never_built: args.include?("--ios-never-built"),
+                                                     accept_not_carried: ReleasePromotion.accepted_commits(args))
     when "ios-retired" then puts(promotion.ios_retired_answer(args.fetch(0)) ? "true" : "false")
     when "retired" then puts(promotion.retired?(args.fetch(0)) ? "true" : "false")
     when "mark-superseding" then promotion.mark_superseding(args.fetch(0), args.fetch(1), args.fetch(2))
@@ -1285,7 +1344,7 @@ if __FILE__ == $PROGRAM_NAME
     else promotion.record_testflight(args.fetch(0))
     end
   else
-    warn "usage: release_promote.rb run | complete X.Y.Z | record-production X.Y.Z | mark-superseding X.Y.Z BY CODE | finalize-superseded CODE[,CODE...] | record-superseded X.Y.Z BY | retire X.Y.Z BY [--ios-never-built] | record-testflight vX.Y.Z-rcN | record-rc vX.Y.Z-rcN | record-track vX.Y.Z-rcN TRACK | rc-track X.Y.Z [release|hotfix]"
+    warn "usage: release_promote.rb run | complete X.Y.Z | record-production X.Y.Z | mark-superseding X.Y.Z BY CODE | finalize-superseded CODE[,CODE...] | record-superseded X.Y.Z BY | retire X.Y.Z BY [--ios-never-built] [--accept-not-carried=SHA[,SHA]] | record-testflight vX.Y.Z-rcN | record-rc vX.Y.Z-rcN | record-track vX.Y.Z-rcN TRACK | rc-track X.Y.Z [release|hotfix]"
     exit 2
   end
 end

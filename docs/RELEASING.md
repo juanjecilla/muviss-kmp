@@ -1254,13 +1254,37 @@ Its table, rules, lanes and the owner runbook are in section 9 ("9.4 The staged 
 
 ### Retiring a version (#1572)
 
-`release_promote.rb retire VERSION BY` ends a version that never reached production, its changes shipping in `BY`. The command checks that `BY` is a newer live release with a release issue; it does not check that `BY` carries `VERSION`'s changes, which the operator confirms before dispatching it (#1879).
+`release_promote.rb retire VERSION BY` ends a version that never reached production, its changes shipping in `BY`. The command checks that `BY` is a newer live release with a release issue, and that it carries every commit of `VERSION` (below).
 It refuses while the TestFlight lists a build for one of the version's release candidates and the iOS track has no record
 of it, and a version cut before the iOS track is checked the same way (a build with no marker is an upload, not an empty
 track). It refuses a version whose production has begun, and it closes the release issue only with the replacement the
 marker records. A retirement the marker already records is finished by a rerun naming that replacement or the live
 release its chain resolves to (a replacement that retired after the first close failed); the marker keeps the replacement
 it recorded. A new retirement naming a replacement that is already retired is refused.
+
+**Retire refuses while `BY` lacks a commit of `VERSION` (#1879)**, in a dry run too. A commit is carried when `BY` contains
+it, or contains a commit with the same patch (whitespace counts; line numbers do not). `fastlane/release_carriage.rb` reads
+this from git, and a subject or a pull request title proves nothing.
+
+- `VERSION` is its `release/*` branch on origin, or its newest candidate's tag once the branch is deleted. The run then
+  says that a commit pushed after that candidate cannot be seen.
+- `BY` is its final tag once it has one, then its branch, then its newest candidate's tag.
+- The release notes and changelog of any version but `BY` are left out of the comparison, as a forward leaves them out.
+- A merge is carried as one change, or when each commit it brought in is carried and it holds no resolution of its own.
+- A missing ref, an unreadable origin, a shallow checkout or a commit this checkout lacks refuses. The override does not
+  change that.
+
+The refusal lists each missing commit. **A forward whose conflict was resolved by hand is listed too**, because its patch
+differs from the fix: the refusal names that forward to compare with. So is a merge of `main` whose conflict was resolved
+on the release branch. For each listed commit, either forward it into `BY`, or check that `BY` has the change in another
+form (or that losing it is intended) and accept it. To accept, put the full SHAs in the workflow's `accept_not_carried`
+input, comma-separated, as the refusal prints them (`--accept-not-carried=SHA,SHA` on the command line). It must name every
+missing commit and no other, so a fix pushed between the dry run and the apply still refuses. The marker (`not_carried`)
+and the closing comment record the accepted commits.
+
+Two limits. A fix that `BY` took and later reverted counts as carried. A retirement already on the marker is finished
+without comparing again, since its branch may be gone by then: a commit pushed between the comparison and the save is
+never compared, which is one more reason not to push to the branch while a retirement is being applied.
 
 Two checks read the retirement afterwards, and they answer differently when the marker cannot be read:
 
