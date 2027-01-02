@@ -6,7 +6,7 @@ require "stringio"
 require_relative "../ios_promote"
 
 class FakeIosGitHub
-  attr_accessor :issues, :blockers_by_version, :merged_prs, :merge_error
+  attr_accessor :issues, :blockers_by_version, :fix_prs, :merged_prs, :merge_error
   attr_reader :updates, :comments, :closed, :merges
 
   def initialize(issues: [])
@@ -17,12 +17,13 @@ class FakeIosGitHub
     @merges = []
     @blockers_by_version = Hash.new { [] }
     @merged_prs = {}
+    @fix_prs = []
   end
 
   def release_issues = @issues
   def issue_body(number) = @issues.find { |i| i["number"] == number }["body"]
   def blockers(version) = @blockers_by_version[version]
-  def open_prs_into(_branch) = []
+  def open_prs_into(_branch) = @fix_prs
   def run_conclusion(_sha, _workflow) = "success"
   def checks_green?(_sha) = true
   def merged_release_pr(version) = @merged_prs[version]
@@ -204,6 +205,52 @@ class IosPromoteTest < Minitest::Test
     promotion, _gh, _asc, lanes, _sentry, _out = build(issues: [issue_for(state)])
     assert_empty promotion.run
     assert_empty lanes.calls
+  end
+
+  # The merge hold and the beta step (#1874)
+
+  def merge_hold_items
+    [ReleaseGates::HoldItem.new("#90 Release 1.1.0 does not merge into main", true),
+     ReleaseGates::HoldItem.new("#91 sync: main into release/1.1.0", true)]
+  end
+
+  def github_with_merge_hold(issues, extra_blockers: [], extra_prs: [])
+    gh = FakeIosGitHub.new(issues: issues)
+    blocker, sync = merge_hold_items
+    gh.blockers_by_version["1.1.0"] = [blocker, *extra_blockers]
+    gh.fix_prs = [sync, *extra_prs]
+    gh
+  end
+
+  def test_the_merge_hold_does_not_stop_testflight_external
+    issues = [issue_for(internal_state)]
+    promotion, _gh, _asc, lanes, _sentry, _out = build(issues: issues, github: github_with_merge_hold(issues))
+    outcome = promotion.run.first
+    assert_equal :done, outcome.status, outcome.reasons.join("; ")
+    assert_equal [[:beta_external, "v1.1.0-rc1"]], lanes.calls
+  end
+
+  def test_other_blockers_and_prs_still_hold_testflight_external
+    issues = [issue_for(internal_state)]
+    gh = github_with_merge_hold(issues, extra_blockers: [ReleaseGates::HoldItem.new("#77 Crash", false)],
+                                        extra_prs: [ReleaseGates::HoldItem.new("#88 fix", false)])
+    promotion, _gh, _asc, lanes, _sentry, _out = build(issues: issues, github: gh)
+    reasons = promotion.run.first.reasons.join(" | ")
+    assert_includes reasons, "release-blocker: #77 Crash"
+    assert_includes reasons, "#88 fix"
+    refute_includes reasons, "#90"
+    assert_empty lanes.calls
+  end
+
+  def test_the_merge_hold_still_stops_the_app_store_submit_and_the_ios_only_override
+    %i[run override].each do |entry|
+      issues = [issue_for(beta_state(merged: entry == :run))]
+      promotion, _gh, _asc, lanes, _sentry, _out = build(issues: issues, github: github_with_merge_hold(issues), today: SUNDAY + 7)
+      outcome = entry == :run ? promotion.run.first : promotion.override("1.1.0")
+      assert_equal :held, outcome.status, entry.to_s
+      assert_includes outcome.reasons.join, "release-blocker: #90", entry.to_s
+      assert_empty lanes.calls
+    end
   end
 
   # Production (Sunday + 7) with the merge and Beta App Review

@@ -776,6 +776,107 @@ class ReleasePromotionTest < Minitest::Test
     assert_includes @github.issues.first["body"], "CI on the branch head is not green"
   end
 
+  # ---- the merge hold and the beta step (#1874) ---------------------------
+
+  def merge_blocker
+    ReleaseGates::HoldItem.new("#90 Release 1.1.0 does not merge into main", true)
+  end
+
+  def sync_pr_item
+    ReleaseGates::HoldItem.new("#91 sync: main into release/1.1.0", true)
+  end
+
+  def test_the_merge_hold_does_not_stop_the_beta_step
+    @github.blockers_by_version["1.1.0"] = [merge_blocker]
+    @github.fix_prs_by_branch["release/1.1.0"] = [sync_pr_item]
+    @play.beta_latest = 1_000_000 # the beta track carries an older build, so the candidate is promoted
+    outcome = outcome_for(run_on(SUNDAY_BETA), "1.1.0")
+    assert_equal :done, outcome.status, outcome.reasons.join("; ")
+    assert_equal [1_010_003], @play.calls
+  end
+
+  def test_other_blockers_and_prs_still_hold_the_beta_step_beside_the_merge_hold
+    reasons = held_reasons do
+      @github.blockers_by_version["1.1.0"] = [merge_blocker, ReleaseGates::HoldItem.new("#77 Crash on rotate", false)]
+      @github.fix_prs_by_branch["release/1.1.0"] = [sync_pr_item, ReleaseGates::HoldItem.new("#88 fix the sync", false)]
+    end
+    assert_includes reasons, "release-blocker: #77 Crash on rotate"
+    assert_includes reasons, "fix in flight, a PR into the branch: #88 fix the sync"
+    refute_includes reasons, "does not merge into main"
+    refute_includes reasons, "#91"
+  end
+
+  def test_the_merge_hold_still_stops_production
+    facts = { rc_tag: "v1.1.0-rc3", rc_code: 1, head_is_rc: true, rc_built: true, ci_green: true,
+              blockers: [merge_blocker], fix_prs: [sync_pr_item] }
+    %i[production].push(nil).each do |step|
+      reasons = ReleaseGates.holds(facts: facts.merge(step: step)).join(" | ")
+      assert_includes reasons, "release-blocker: #90", "step #{step.inspect}"
+      assert_includes reasons, "fix in flight, a PR into the branch: #91", "step #{step.inspect}"
+    end
+    assert_empty ReleaseGates.holds(facts: facts.merge(step: :beta))
+  end
+
+  def test_an_unreadable_list_still_holds_the_beta_step
+    reasons = ReleaseGates.holds(facts: { step: :beta, rc_tag: "v1.1.0-rc3", rc_code: 1, head_is_rc: true,
+                                          rc_built: true, ci_green: true, blockers: nil, fix_prs: nil })
+    assert_equal ["the release-blocker list could not be read", "the open PRs into the branch could not be read"], reasons
+  end
+
+  # The real adapter: which rows of gh's answers are the merge hold.
+  def github_answering(rows)
+    github = ReleasePromotionAdapters::GitHub.new(repo: "o/r", token: "t")
+    github.define_singleton_method(:gh) { |*_args, **_opts| rows }
+    github
+  end
+
+  def with_app_slug(slug)
+    previous = ENV["RELEASE_APP_SLUG"]
+    ENV["RELEASE_APP_SLUG"] = slug
+    yield
+  ensure
+    ENV["RELEASE_APP_SLUG"] = previous
+  end
+
+  def test_the_adapter_marks_only_the_versions_own_blocker_issue_as_the_merge_hold
+    rows = [
+      { number: 1, title: "Release 1.1.0 does not merge into main", pr: false },
+      { number: 2, title: "Release 1.0.0 does not merge into main", pr: false },
+      { number: 3, title: "Release 1.1.0 does not merge into main cleanly", pr: false },
+      { number: 4, title: "Release 1.1.0 does not merge into main", pr: true },
+      { number: 5, title: "Crash on rotate", pr: false },
+    ].map { |row| JSON.generate(row) }.join("\n")
+    items = github_answering(rows).blockers("1.1.0")
+    assert_equal ["#1 Release 1.1.0 does not merge into main"], items.select(&:merge_hold).map(&:to_s)
+    assert_equal 5, items.size
+  end
+
+  def test_the_adapter_marks_only_the_release_apps_same_repository_sync_pr
+    head = "sync/main-into-release-1.1.0"
+    rows = JSON.generate([
+      { number: 1, title: "own", headRefName: head, isCrossRepository: false, author: { login: "app/rel" } },
+      { number: 2, title: "fork", headRefName: head, isCrossRepository: true, author: { login: "app/rel" } },
+      { number: 3, title: "person", headRefName: head, isCrossRepository: false, author: { login: "someone" } },
+      { number: 4, title: "other line", headRefName: "sync/main-into-release-1.0.0", isCrossRepository: false, author: { login: "app/rel" } },
+      { number: 5, title: "fix", headRefName: "fix/x", isCrossRepository: false, author: { login: "app/rel" } },
+    ])
+    with_app_slug("rel") do
+      items = github_answering(rows).open_prs_into("release/1.1.0")
+      assert_equal ["#1 own"], items.select(&:merge_hold).map(&:to_s)
+      assert_equal 5, items.size
+    end
+    with_app_slug("") do
+      assert_empty github_answering(rows).open_prs_into("release/1.1.0").select(&:merge_hold), "no App slug, nothing is the nightly's"
+    end
+  end
+
+  def test_the_promote_workflow_gives_both_stores_the_app_slug
+    steps = YAML.load_file(File.expand_path("../../.github/workflows/release-promote.yml", __dir__))["jobs"]["promote"]["steps"]
+    acting = steps.select { |s| s["run"].to_s.match?(/ruby fastlane\/(release|ios)_promote\.rb run/) }
+    assert_equal 2, acting.size
+    acting.each { |s| assert_equal "${{ steps.app.outputs.app-slug }}", s["env"]["RELEASE_APP_SLUG"], s["name"] }
+  end
+
   # ---- the other two entry points -----------------------------------------
 
   def test_complete_closes_the_issue_at_full_rollout

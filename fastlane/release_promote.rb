@@ -55,6 +55,14 @@ module ReleaseGates
 
   BRANCH_PREFIX = "release/".freeze
 
+  # One row of the release-blocker list or of the open PRs into a branch. merge_hold marks the nightly's own: the
+  # version's "does not merge into main" issue, or its sync PR.
+  HoldItem = Struct.new(:text, :merge_hold) do
+    def to_s
+      text
+    end
+  end
+
   module_function
 
   # The step due for a state today, or nil. Production is a full week after the
@@ -80,7 +88,7 @@ module ReleaseGates
   # Why the step must wait, empty when every gate passes. A fact that could not
   # be read is nil and holds: "we could not look" is not "nothing is wrong".
   def holds(facts:)
-    reasons = shared_holds(facts)
+    reasons = shared_holds(facts, step: facts[:step])
     return reasons if facts[:rc_tag].nil?
 
     reasons << "the versionCode of #{facts[:rc_tag]} could not be read" if facts[:rc_code].nil?
@@ -102,24 +110,32 @@ module ReleaseGates
   # The gates both stores share (ADR 0033): the release-blocker list, fixes in
   # flight, the branch head being the RC, the RC built, CI green, the notes
   # written. Nothing platform-specific, so iOS (ios_train.rb) calls this too.
-  def shared_holds(facts)
+  # The merge hold never stops a version's own beta step (#1874): main is only
+  # written by the production step. Any other step, or none, keeps it.
+  def shared_holds(facts, step: nil)
     return ["no release candidate has been built for this version"] if facts[:rc_tag].nil?
 
     reasons = []
     if facts[:blockers].nil?
       reasons << "the release-blocker list could not be read"
     else
-      facts[:blockers].each { |item| reasons << "release-blocker: #{item}" }
+      holding(facts[:blockers], step).each { |item| reasons << "release-blocker: #{item}" }
     end
     if facts[:fix_prs].nil?
       reasons << "the open PRs into the branch could not be read"
     else
-      facts[:fix_prs].each { |item| reasons << "fix in flight, a PR into the branch: #{item}" }
+      holding(facts[:fix_prs], step).each { |item| reasons << "fix in flight, a PR into the branch: #{item}" }
     end
     reasons << branch_reason(facts) if facts[:head_is_rc] != true
     reasons << rc_reason(facts) unless facts[:rc_built] == true
     reasons << ci_reason(facts) unless facts[:ci_green] == true
     reasons.compact
+  end
+
+  def holding(items, step)
+    return items unless step == :beta
+
+    items.reject { |item| item.is_a?(HoldItem) && item.merge_hold }
   end
 
   def branch_reason(facts)
@@ -966,12 +982,24 @@ module ReleasePromotionAdapters
 
     def blockers(version)
       query = "repo:#{@repo} is:open label:release-blocker milestone:\"#{version}\""
-      gh("api", "-X", "GET", "search/issues", "-f", "q=#{query}", "--jq", ".items[] | \"#\\(.number) \\(.title)\"").lines.map(&:strip).reject(&:empty?)
+      rows = gh("api", "-X", "GET", "search/issues", "-f", "q=#{query}", "--jq",
+                ".items[] | {number, title, pr: (.pull_request != null)}")
+      rows.lines.map(&:strip).reject(&:empty?).map do |line|
+        row = JSON.parse(line)
+        # An issue only: a PR that carries the label and the title is someone's change, and holds.
+        merge = !row["pr"] && row["title"] == ReleaseStages.blocker_title(version)
+        ReleaseGates::HoldItem.new("##{row['number']} #{row['title']}", merge)
+      end
     end
 
     def open_prs_into(branch)
-      JSON.parse(gh("pr", "list", "--repo", @repo, "--base", branch, "--state", "open", "--json", "number,title"))
-        .map { |pr| "##{pr['number']} #{pr['title']}" }
+      sync = ReleaseStages.sync_branch(branch.delete_prefix(ReleaseGates::BRANCH_PREFIX))
+      JSON.parse(gh("pr", "list", "--repo", @repo, "--base", branch, "--state", "open",
+                    "--json", "number,title,headRefName,isCrossRepository,author"))
+        .map do |pr|
+          merge = pr["headRefName"] == sync && ReleaseStages.release_app_pr?(pr, ENV["RELEASE_APP_SLUG"])
+          ReleaseGates::HoldItem.new("##{pr['number']} #{pr['title']}", merge)
+        end
     end
 
     def run_conclusion(sha, workflow)

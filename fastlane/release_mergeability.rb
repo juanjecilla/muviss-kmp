@@ -11,12 +11,12 @@
 #     raised for that version is closed and its release-blocker label removed;
 #   - any other conflict raises one "Release X.Y.Z does not merge into main"
 #     issue with release-blocker, in the version's milestone (which holds the
-#     Sunday step), and a single comment on "Release X.Y.Z" naming the paths;
+#     production step, not open beta, #1874), and a single comment on "Release X.Y.Z" naming the paths;
 #   - a branch whose only conflicts with main are ones the sync rules resolve (docs/adr amendments, release notes,
 #     changelog; ReleaseMerge::SYNC_*) is :sync: the nightly pushes main's merge into it to sync/main-into-release-X
 #     and opens the PR into release/X. That PR is the one thing this check writes, and the approver recomputes
 #     the merge before it is approved (#c). The version keeps its blocker until the check finds the release merging,
-#     so a sync PR a person closes unmerged does not release the Sunday step (#1748). A sync branch holding
+#     so a sync PR a person closes unmerged does not release the production step (#1748). A sync branch holding
 #     anything but an earlier nightly merge is left alone and blocks for a person.
 #   - the run exits non-zero while any version is blocked, so it fails visibly.
 #
@@ -36,7 +36,7 @@ module ReleaseMergeability
   Result = Struct.new(:version, :verdict, :paths, :reason, :commit, :chain)
 
   def self.blocker_title(version)
-    "Release #{version} does not merge into main"
+    ReleaseStages.blocker_title(version)
   end
 
   # Hidden in the comment so a rerun can find it. It names the paths, so a
@@ -215,7 +215,7 @@ module ReleaseMergeability
     # merge, so a commit someone pushed to the branch is never closed away. The heads are read last, just before the
     # close: gh has no close that names an expected head, so that last moment stays open.
     def changed_since_judged(version, head, pr_head)
-      branch = "sync/main-into-release-#{version}"
+      branch = ReleaseStages.sync_branch(version)
       return "#{branch} holds a commit that is not the nightly's own merge; a person judges it" unless own_sync?(pr_head, head)
       return "main moved during the check" unless @git.main_sha == @main
       return "release/#{version} moved during the check" unless @git.fetched_branch_sha("release/#{version}") == head
@@ -246,7 +246,7 @@ module ReleaseMergeability
     # A sync is published even while an earlier version's sync is pending (#1873): its commit is built from its own
     # release and main alone, so nothing of the earlier one lands through it, and its own hold stays either way.
     def apply_sync(result)
-      branch = "sync/main-into-release-#{result.version}"
+      branch = ReleaseStages.sync_branch(result.version)
       release_branch = "release/#{result.version}"
       # The merge's first parent is the release head the check read. A head that moved since is not published on it:
       # held, and the next run judges the new head (review on #1577).
@@ -347,7 +347,7 @@ module ReleaseMergeability
 
       @issues.comment(issue["number"], <<~TEXT)
         #{marker}
-        #{comment_reason(result)} The nightly check raised "#{ReleaseMergeability.blocker_title(result.version)}" (release-blocker). It clears that issue once release/#{result.version} merges cleanly again.
+        #{comment_reason(result)} The nightly check raised "#{ReleaseMergeability.blocker_title(result.version)}" (release-blocker). It clears that issue once release/#{result.version} merges cleanly again. It holds production only, not the open beta step (#1874).
       TEXT
     end
 
@@ -363,7 +363,7 @@ module ReleaseMergeability
         return <<~TEXT
           Release #{result.version} is held by the nightly check (#713). #{result.reason}.
 
-          The nightly closes this issue and removes release-blocker once a run finds the branch merging into main with nothing left to settle. While it is open the Sunday step holds release #{result.version}.
+          The nightly closes this issue and removes release-blocker once a run finds the branch merging into main with nothing left to settle. While it is open the Sunday step holds release #{result.version} from production, not from open beta (#1874).
         TEXT
       end
 
@@ -375,7 +375,7 @@ module ReleaseMergeability
 
         The Sunday step can only resolve #{ReleaseMerge::ALLOWED_CONFLICTS.join(', ')} by itself, so this needs a change on release/#{result.version}: a PR into the branch, or a rebase onto main. The nightly check (#713) closes this issue and removes release-blocker once the branch merges again.
 
-        While it is open the Sunday step holds release #{result.version}.
+        While it is open the Sunday step holds release #{result.version} from production, not from open beta (#1874).
       TEXT
     end
 
@@ -458,11 +458,10 @@ module ReleaseMergeability
     # Only the release App's own PR from this repository counts. A person's or a fork's PR with the same head and base is
     # not this sync; opening a second one then fails, and the caller holds the release (review on #1577).
     def sync_pr(version)
-      found = JSON.parse(gh("pr", "list", "--repo", @repo, "--head", "sync/main-into-release-#{version}",
+      found = JSON.parse(gh("pr", "list", "--repo", @repo, "--head", ReleaseStages.sync_branch(version),
                             "--base", "release/#{version}", "--state", "open", "--json", "number,headRefOid,author,isCrossRepository"))
       # gh prints a bot author as app/<slug> (as back-merge.sh and dependabot-approve.yml read it), not <slug>[bot].
-      login = ENV["RELEASE_APP_SLUG"].to_s.empty? ? nil : "app/#{ENV['RELEASE_APP_SLUG']}"
-      found.find { |pr| login && !pr["isCrossRepository"] && pr.dig("author", "login") == login }
+      found.find { |pr| ReleaseStages.release_app_pr?(pr, ENV["RELEASE_APP_SLUG"]) }
     end
 
     def close_sync_pr(version, number)
