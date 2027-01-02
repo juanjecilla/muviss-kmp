@@ -531,14 +531,33 @@ class BackupRestoreTest {
         assertEquals(1, result.kept)
     }
 
+    /** #1975: only the provider is trusted to say which genres a title has. The names cover the row until a refresh. */
     @Test
-    fun `genre ids travel in the backup and a restore on a clean device brings them back`() = runTest {
-        val backup = exportOf { seedEntry(it, updatedAt = 1_000L, genreIds = "878,28") }
+    fun `a restore on a clean device leaves the backup genre ids out and keeps the names`() = runTest {
+        val backup = exportOf { seedEntry(it, updatedAt = 1_000L, genreIds = "18") }
         val fresh = newDatabase()
 
-        restorer(fresh).restore(backup)
+        val result = restorer(fresh).restore(backup)
 
-        assertEquals("878,28", fresh.collectionEntryQueries.selectById(MATRIX).awaitAsOne().genreIds)
+        val row = fresh.collectionEntryQueries.selectById(MATRIX).awaitAsOne()
+        assertEquals("", row.genreIds, "ids from a file are not trusted")
+        assertEquals("Action", row.genres, "the names are what Next Pick maps until a refresh")
+        assertTrue(row.isDirty, "the row is still queued to sync")
+        assertEquals(1, result.restored)
+    }
+
+    @Test
+    fun `a winning backup row with other genre ids keeps the ids this device already holds`() = runTest {
+        val backup = exportOf { seedEntry(it, updatedAt = 2_000L, note = "from the backup", genreIds = "18") }
+        val local = newDatabase()
+        seedEntry(local, updatedAt = 1_000L, note = "stale", genreIds = "878,28")
+
+        restorer(local).restore(backup)
+
+        val row = local.collectionEntryQueries.selectById(MATRIX).awaitAsOne()
+        assertEquals("878,28", row.genreIds, "the file neither replaces nor erases them")
+        assertEquals("from the backup", row.note, "the rest of the row still merges")
+        assertEquals(2_000L, row.updatedAtEpochMs)
     }
 
     @Test

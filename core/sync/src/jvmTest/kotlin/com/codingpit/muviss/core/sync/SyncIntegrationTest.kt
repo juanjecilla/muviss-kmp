@@ -174,35 +174,70 @@ class SyncIntegrationTest {
     }
 
     /**
-     * #565. The ids are written on add and carried by every push; a device whose copy of the row has none (added before
-     * the column, never refreshed) must not erase the ids the server already holds when it edits the row. A pull never
-     * overwrites ids a device holds, so the stored set is the one every device converges on.
+     * #1975. Only the provider is trusted to set a row's genre ids, so a pulled row arrives without them (its names are
+     * what Next Pick maps) and a refresh fills them in, without that refresh becoming an edit to sync.
      */
     @Test
-    fun genre_ids_reach_another_device_on_add_and_an_empty_device_cannot_erase_them() = runTest {
-        val server = FakeSupabaseServer()
-        val a = AppDevice(server)
-        val b = AppDevice(server)
+    fun a_pulled_title_ignores_the_servers_genre_ids_until_a_refresh_sets_them() = runTest {
+        val (server, a, b) = newSetup()
+        a.at(1_000)
+        a.collection.upsertSnapshot(matrix(genreIds = listOf("18")))
+        a.sync()
+
+        b.sync()
+
+        val pulled = b.device.entry(movie.toString())!!
+        assertEquals("", pulled.genreIds, "ids from the server are not trusted")
+        assertEquals("Science Fiction", pulled.genres, "the names are")
+
+        b.at(5_000)
+        b.collection.refreshSnapshot(matrix(genreIds = listOf("878", "28")))
+        b.sync()
+
+        val refreshed = b.device.entry(movie.toString())!!
+        assertEquals("878,28", refreshed.genreIds)
+        assertEquals(pulled.updatedAtEpochMs, refreshed.updatedAtEpochMs, "a refresh is not an edit")
+        assertEquals("18", server.genreIds(), "so it is not pushed")
+
+        // The next real edit carries the refreshed ids, which corrects the server.
+        b.collection.setFavorite(movie, true)
+        b.sync()
+        assertEquals("878,28", server.genreIds())
+        a.sync()
+        assertEquals("18", a.device.entry(movie.toString())!!.genreIds, "a pull still never touches the ids a device holds")
+    }
+
+    /**
+     * #565, #1975. A device whose copy of the row has no ids (pulled and never refreshed, or added before the column)
+     * pushes an empty value when it edits the row. The server keeps what it has.
+     */
+    @Test
+    fun a_device_without_genre_ids_cannot_erase_the_servers() = runTest {
+        val (server, a, b) = newSetup()
         val c = AppDevice(server)
         a.at(1_000)
-        a.collection.upsertSnapshot(MediaDetails(MediaSummary(movie, "The Matrix", genreIds = listOf("878", "28"))))
+        a.collection.upsertSnapshot(matrix(genreIds = listOf("878", "28")))
         a.sync()
-        b.sync()
-        assertEquals("878,28", b.device.entry(movie.toString())!!.genreIds, "a device that pulls the add gets the ids")
 
-        // C added the title before the column existed, so its copy has no ids. Its edit is the newer write.
-        c.at(1_000)
-        c.collection.upsertSnapshot(MediaDetails(MediaSummary(movie, "The Matrix")))
-        c.sync()
-        c.at(5_000)
-        c.collection.setFavorite(movie, true)
-        c.sync()
-
-        assertEquals("878,28", server.row("collection_entry", "alice", movie.toString())!!.getValue("genre_ids").jsonPrimitive.content, "the server keeps the ids")
-        assertTrue(c.device.entry(movie.toString())!!.favorite, "and C's own edit still lands")
+        // B only ever pulled the title.
         b.sync()
-        assertEquals("878,28", b.device.entry(movie.toString())!!.genreIds, "B keeps the ids it already had")
+        b.at(5_000)
+        b.collection.setRating(movie, 9)
+        b.sync()
+        assertEquals("878,28", server.genreIds(), "B's push carried no ids, and erased none")
+        assertEquals(9L, c.also { it.sync() }.device.entry(movie.toString())!!.rating, "B's edit still lands")
+
+        // Every row pushed again, as on a first sync for an account.
+        b.device.database.collectionEntryQueries.markAllDirty()
+        b.sync()
+        assertEquals("878,28", server.genreIds())
+        a.sync()
+        assertEquals("878,28", a.device.entry(movie.toString())!!.genreIds, "A keeps its own")
     }
+
+    private fun matrix(genreIds: List<String>) = MediaDetails(MediaSummary(movie, "The Matrix", genreIds = genreIds), genres = listOf("Science Fiction"))
+
+    private fun FakeSupabaseServer.genreIds() = row("collection_entry", "alice", movie.toString())!!.getValue("genre_ids").jsonPrimitive.content
 
     // --- invariants the app throws on -------------------------------------------
 
