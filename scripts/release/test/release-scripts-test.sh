@@ -2604,6 +2604,75 @@ rm -rf "$pins_tree" "$pinsfake" "$pins_args"
 echo "iOS build-time values match Android and desktop (#1161)"
 ruby "$SCRIPTS/test/build_env_parity_test.rb" || fail "iOS release candidate env drifted from Android's"
 
+echo "check-sync-schema.sh (#1974)"
+# A fake curl answers each of the two reads with a recorded PostgREST reply (v16.1 on a local stack). REPLY_GENRE and
+# REPLY_CONTROL are "<status> <body>", or "exit <n>" for a curl failure.
+ss="$(mktemp -d)"; mkdir "$ss/bin"
+cat > "$ss/bin/curl" <<'STUB'
+#!/bin/bash
+printf '%s\n' "$*" >> "$SS_LOG"
+cat >> "$SS_LOG.stdin"
+out=""; url=""
+while [ $# -gt 0 ]; do
+  case "$1" in -o) out="$2"; shift ;; --url) url="$2"; shift ;; esac
+  shift
+done
+case "$url" in *select=genre_ids*) reply="$REPLY_GENRE" ;; *) reply="$REPLY_CONTROL" ;; esac
+case "$reply" in "exit "*) echo "curl: could not reach secret-host.example" >&2; printf 000; exit "${reply#exit }" ;; esac
+printf '%s' "${reply#* }" > "$out"; printf '%s' "${reply%% *}"
+STUB
+chmod +x "$ss/bin/curl"
+NO_COLUMN='400 {"code":"42703","details":null,"hint":null,"message":"column collection_entry.genre_ids does not exist"}'
+NO_TABLE_GRANT='401 {"code":"42501","details":null,"hint":null,"message":"permission denied for table collection_entry"}'
+NO_SCHEMA_GRANT='401 {"code":"42501","details":null,"hint":null,"message":"permission denied for schema public"}'
+NO_TABLE='404 {"code":"PGRST205","details":null,"hint":null,"message":"Could not find the table in the schema cache"}'
+# run_schema <genre reply> <control reply> [url] [key]; sets $out and $rc.
+run_schema() {
+  : > "$ss/log"; : > "$ss/log.stdin"; : > "$ss/summary"
+  out="$(PATH="$ss/bin:$PATH" SS_LOG="$ss/log" REPLY_GENRE="$1" REPLY_CONTROL="$2" GITHUB_STEP_SUMMARY="$ss/summary" \
+    SUPABASE_URL="${3-https://secret-host.example}" SUPABASE_ANON_KEY="${4-anon-key-value}" "$SCRIPTS/check-sync-schema.sh" 2>&1)" && rc=0 || rc=$?
+}
+run_schema "$NO_COLUMN" "$NO_COLUMN" "" ""
+expect_eq "no secrets: passes" "$rc" "0"
+expect_eq "no secrets: says it did nothing" "$(grep -c '::notice.*not checked' <<<"$out")" "1"
+expect_eq "no secrets: the summary says so too" "$(grep -c 'not checked' "$ss/summary")" "1"
+expect_eq "no secrets: no request" "$(wc -c < "$ss/log" | tr -d ' ')" "0"
+run_schema '200 []' "$NO_COLUMN" "https://secret-host.example" ""
+expect_eq "only the URL set: fails without a request" "$rc/$(wc -c < "$ss/log" | tr -d ' ')" "1/0"
+run_schema '200 []' "$NO_COLUMN" "" "anon-key-value"
+expect_eq "only the key set: fails" "$rc" "1"
+run_schema "$NO_TABLE_GRANT" "$NO_COLUMN"
+expect_eq "column present, anon has no grant: passes" "$rc" "0"
+expect_eq "two reads, both with limit=0" "$(grep -c 'collection_entry?select=.*&limit=0' "$ss/log")" "2"
+expect_eq "the key is not on the command line" "$(grep -c 'anon-key-value' "$ss/log")" "0"
+expect_eq "the key is sent as the apikey header" "$(grep -c '^apikey: anon-key-value$' "$ss/log.stdin")" "2"
+expect_eq "no write method" "$(grep -cE -- '-X|--request|--data|-d ' "$ss/log")" "0"
+run_schema '200 []' "$NO_COLUMN"
+expect_eq "column present, RLS gives no rows: passes" "$rc" "0"
+run_schema "$NO_COLUMN" "$NO_COLUMN"
+expect_eq "column missing: fails" "$rc" "1"
+expect_eq "column missing: names the migration" "$(grep -c '::error.*20261205000000_collection_genre_ids' <<<"$out")" "1"
+# Each of these leaves the question open, so the build must not go on.
+unanswered() {
+  run_schema "$2" "$3"
+  expect_eq "$1: fails" "$rc" "1"
+  expect_eq "$1: says the probe could not answer" "$(grep -c '::error.*could not tell' <<<"$out")" "1"
+  expect_eq "$1: prints neither host nor key" "$(grep -cE 'secret-host|anon-key-value' <<<"$out")" "0"
+}
+unanswered "no usage on the schema hides the column" "$NO_SCHEMA_GRANT" "$NO_SCHEMA_GRANT"
+unanswered "no such table" "$NO_TABLE" "$NO_TABLE"
+unanswered "a gateway 401 without a code" '401 {"message":"Invalid API key"}' "$NO_COLUMN"
+unanswered "a gateway 401 on both reads" '401 {"message":"Invalid API key"}' '401 {"message":"Invalid API key"}'
+unanswered "a 200 that is not a list" '200 <html>paused</html>' "$NO_COLUMN"
+unanswered "a control column that exists" '200 []' '200 []'
+unanswered "a server error" '503 ' "$NO_COLUMN"
+unanswered "an unreachable host" 'exit 6' 'exit 6'
+unanswered "a timeout on one read" 'exit 28' "$NO_COLUMN"
+rm -rf "$ss"
+
+echo "the sync schema gate's place in the workflows (#1974)"
+ruby "$SCRIPTS/test/sync_schema_gate_test.rb" || fail "a build with the Supabase values can ship without the schema gate"
+
 echo "ship-release.yml: the DIRTY path, the union check's identity (#1331 review)"
 # Read the real workflow, not a copy: the wait step's env and its run script.
 SHIP_WF="$SCRIPTS/../../.github/workflows/ship-release.yml"
