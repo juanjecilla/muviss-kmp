@@ -411,9 +411,11 @@ do_rulesets() {
   # Main dismisses a stale approval when its head moves (owner decision, 2026-12-15): the approver App re-approves each
   # safe head on the run for it (release-pr-approve.yml). Last-push approval stays off. Develop stays off (#986): turning
   # it on changes the review policy of every PR into develop.
+  # main also requires the migration-order check (#1396). It reports only when the merged pr-guards.yml has the job; for
+  # a ruleset that already exists, docs/RELEASING.md "Requiring the migration-order check on main" says when to add it.
   if ! grep -qx main <<<"$existing"; then
     ruleset_branch main refs/heads/main '["merge"]' \
-      "[$c,{\"context\":\"PRs into main come from release/* or hotfix/*\"},{\"context\":\"Release notes are final\"}]" true false \
+      "[$c,{\"context\":\"PRs into main come from release/* or hotfix/*\"},{\"context\":\"Release notes are final\"},{\"context\":\"Migrations sort after main's newest\"}]" true false \
       | gh api -X POST "repos/$REPO/rulesets" --input - >/dev/null || return 1
   fi
   if ! grep -qx develop <<<"$existing"; then

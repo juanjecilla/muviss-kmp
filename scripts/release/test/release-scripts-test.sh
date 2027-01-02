@@ -2004,6 +2004,40 @@ if command -v jq >/dev/null; then
     "$(posted_names "$(rulesets_posted "" 4242)")" "main,develop,release-and-hotfix,release-tags"
   expect_eq "rerun with all four present posts nothing" \
     "$(rulesets_posted "$(printf 'main\ndevelop\nrelease-and-hotfix\nrelease-tags')" 4242)" ""
+
+  # main requires the migration-order check (#1396). A required context that no job reports blocks every release PR, so
+  # the context must be the name of pr-guards.yml's main-only job, and no ruleset whose PRs skip that job lists it.
+  # shellcheck disable=SC2034,SC2329
+  ruleset_contexts() { # ruleset-name -> its required contexts on a first run, one per line
+    (
+      REPO=owner/repo
+      BODIES="$(mktemp)"
+      gh() {
+        if [ "$1 $2" = "variable get" ]; then echo 4242; return 0; fi
+        if [[ " $* " == *" -X POST "* ]]; then cat >>"$BODIES"; fi
+        return 0
+      }
+      say() { :; }
+      confirm() { return 0; }
+      eval "$(sed -n '/^ruleset_branch()/,/^# --- 6\./p' "$SCRIPTS/owner-setup.sh")"
+      do_rulesets >/dev/null 2>&1
+      jq -r --arg n "$1" 'select(.name == $n) | .rules[] | select(.type == "required_status_checks")
+        | .parameters.required_status_checks[].context' "$BODIES"
+      rm -f "$BODIES"
+    )
+  }
+  order_job="$(sed -n '/^  migration-order:$/,/^    runs-on:/p' "$REPO_ROOT/.github/workflows/pr-guards.yml")"
+  order_check="$(sed -n 's/^    name: //p' <<<"$order_job")"
+  expect_eq "pr-guards.yml's migration-order job has the name main's ruleset requires" \
+    "$order_check" "Migrations sort after main's newest"
+  expect_eq "and that job runs on PRs into main" "$(grep -c "^    if: github.base_ref == 'main'$" <<<"$order_job")" "1"
+  expect_eq "main's ruleset requires the migration-order check and keeps its other checks (#1396)" \
+    "$(ruleset_contexts main | paste -sd'|' -)" \
+    "build|desktop|Release tooling tests|PRs into main come from release/* or hotfix/*|Release notes are final|$order_check"
+  for name in develop release-and-hotfix; do
+    expect_eq "the $name ruleset does not require the main-only migration-order check" \
+      "$(ruleset_contexts "$name" | grep -cxF "$order_check")" "0"
+  done
 fi
 
 
