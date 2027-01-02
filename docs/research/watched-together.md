@@ -46,6 +46,7 @@ A nonce names one pairing. The random half of the invite code is already on both
 - **Different nonces mean the pairing waits.** The user is asked to confirm again, and confirming writes the Companion's nonce into their own half. If both confirm at the same moment the nonces swap, and one more confirmation settles it.
 - **A nonce is not used twice in a row.** Accepting a code whose nonce this account's own revoked half already carries is refused, and the person asks for a new code. Older codes are not remembered. A signal from a pairing further back was redacted when that pairing ended, and is unreadable after 30 days in any case.
 - **All of an account's devices must agree on its own half.** Today only the device that wrote it knows it (#2069). Without that fix, a second device cannot tell that its account unlinked.
+- **An unlink must not lose to a clock.** The link table keeps `discard_stale_write()`, because a link is edited and can be made again. So an unlink from a slow device can be dropped with a 2xx, and the pull that #2069 adds would then undo it locally. Two rules prevent that, and #2069 carries them. A link write is stamped later than the row it changes (`max(now, stamp + 1)`, as #1744 does for the library). And an unlink counts as sent only when the server returns the row revoked. If it returns anything else, the device stamps the unlink later than that row and sends it again.
 
 This is not the check #1887 found missing. That one asks whether this account *issued* the code. It guards against unsolicited links, needs a store that all of an account's devices read, and is tracked in #1913. A joint viewing does not need it: a stranger's half is never accepted on this side, so the pairing is never current.
 
@@ -112,8 +113,8 @@ The cost is two small requests per cycle, plus an empty page for each.
 
 ## Duplicates
 
-- **Double tap.** An announcement refers to an existing Play, so two taps carry the same viewing time. The outbound table has a unique index on (companion, element, viewing time) over its live rows, and the announce is an `INSERT OR IGNORE`. The second tap finds the row and reports "already announced". A disabled button is a courtesy on top, not the mechanism. The index covers live rows only, so a withdrawn announcement can be made again.
-- **Two devices of one sender** can announce the same Play while offline, under two random ids. When step 3 finds both, it keeps the lower id and withdraws the other. Every device picks the same one.
+- **Double tap.** An announcement refers to an existing Play, so two taps carry the same viewing time. The outbound table has a unique index on (companion, pairing nonce, element, viewing time) over its live rows, and the announce is an `INSERT OR IGNORE`. The second tap finds the row and reports "already announced". A disabled button is a courtesy on top, not the mechanism. The index covers live rows only, so a withdrawn announcement can be made again. The nonce is in it so that a row left from an ended pairing cannot swallow an announcement under the new one.
+- **Two devices of one sender** can announce the same Play while offline, under two random ids. When step 3 finds both under one pairing, it keeps the lower id and stores the other as withdrawn, in one transaction, so the index never sees two live rows. Every device picks the same one.
 - **The recipient** shows one prompt per (sender, element, viewing time), and dismisses by the same key. So a second id for the same viewing never brings a declined prompt back.
 - The signal id is random, so it reveals neither the element nor the time. An id derived from the viewing would remove duplicates by itself, but it could be guessed by hashing candidate titles and times.
 - Two prompts for one element at different times collapse once one is accepted, because the element is then seen.
@@ -246,9 +247,9 @@ Added on 2027-01-02: **Joint Viewing** and **Joint Viewing Prompt**, and the ame
 | Gap | Resolution | Where |
 |---|---|---|
 | A redaction may be discarded and still answer 2xx | A withdrawal is always accepted and final. It counts as sent only when the server returns the row withdrawn | The write trigger |
-| Queued announcements from a revoked pairing, other devices included | Links are pulled before announcements are sent, and dead ones are withdrawn. One race remains, closed by the next cycle | The sync cycle, Unpairing |
+| Queued announcements from a revoked pairing, other devices included | Links are pulled before announcements are sent, and dead ones are withdrawn. One race remains, closed by the next cycle. The unlink itself cannot be lost to a slow clock (#2069) | Pairing, The sync cycle, Unpairing |
 | Replay for rows the link check hides | No cursor, so nothing is passed over. Arises only under option (b) | Option (b) |
-| Double tap | Unique index on (companion, element, viewing time) over live rows | Duplicates |
+| Double tap | Unique index on (companion, pairing nonce, element, viewing time) over live rows | Duplicates |
 | An old pairing's row is cached again after an unlink | Only rows with the nonce of a live link are stored. A new pairing's rows are kept while it waits | The sync cycle, Unpairing |
 | Sequence values commit out of order | No cursor. The next cycle reads the row | Offline, ordering, staleness |
 | The tombstone is a receipt of the publication time | The addressee cannot read a withdrawn or expired row | RLS and retention |
@@ -261,8 +262,8 @@ Added on 2027-01-02: **Joint Viewing** and **Joint Viewing Prompt**, and the ame
 ## Preconditions
 
 - **EPIC 41 (#118) shipped** on real sync: Companion Link, Watch Pool and Shortlist running. Co-watch is blocked on EPIC 32 (#75), so there are no two entitled accounts until then.
-- **The open co-watch stack merged**, in particular #1506 (the cycle runs at all, and only for the library's owner), #1705, #1834 and #1809 (account changes), and #1824 (the grant margin). This design assumes their behaviour, which is not on `develop` yet.
-- **An account's own link half reaches its other devices** (#2069). Without it a second device keeps announcing after an unlink.
+- **The open co-watch stack merged**, in particular #1506 (the cycle runs at all, and only for the library's owner), #1705, #1834 and #1809 (account changes), #1740 (a row for a deleted account does not block the others), and #1824 (the grant margin). This design assumes their behaviour, which is not on `develop` yet.
+- **An account's own link half reaches its other devices** (#2069). Without it a second device keeps announcing after an unlink. It includes the two rules that keep an unlink from being lost (see Pairing).
 - **Both halves of a link agree on the nonce** (#2070). Without it, signals after a new link never match.
 - **The new table's policies and trigger in its first migration**, verified with denied reads and writes before activation (see RLS and retention). Option (b) also needs an invariant 4 amendment (Question 13).
 - **Movie release date** held on the recipient's device, or a decided alternative (Unaired episodes, Question 12).
@@ -270,7 +271,7 @@ Added on 2027-01-02: **Joint Viewing** and **Joint Viewing Prompt**, and the ame
 - **A progress write that takes an explicit element and an explicit Play time**, sharing ADR 0037's snackbar undo. Verify whether the existing tick API already takes a timestamp before assuming it does.
 - **Migrations.** A local `.sqm` for the outbound, inbound and dismissal tables, and a Supabase migration. Claim the number in `docs/EPICS.md` when the branch opens.
 - **Privacy documents amended** in the same change.
-- **Tests.** The #123 "done" criterion: a dismissed prompt leaves the Play and streak counts unchanged. Add the `AtomicTickTest`-style rollback test for accept, and a `FakeSupabaseServer` case for the addressed rows. Add one test per row of the table above, and these: a signal read before its link is accepted shows once it is; after pairing again an old signal still on the server does not prompt; a `200 []` after the grant ends leaves the cache alone; two devices announcing one Play end with one signal.
+- **Tests.** The #123 "done" criterion: a dismissed prompt leaves the Play and streak counts unchanged. Add the `AtomicTickTest`-style rollback test for accept, and a `FakeSupabaseServer` case for the addressed rows. Add one test per row of the table above, and these: a signal read before its link is accepted shows once it is; after pairing again an old signal still on the server does not prompt; a `200 []` after the grant ends leaves the cache alone; two devices announcing one Play end with one signal; an unlink from a device with a slow clock reaches the account's other device, which withdraws its signals.
 
 ## Done criteria, from #123
 
