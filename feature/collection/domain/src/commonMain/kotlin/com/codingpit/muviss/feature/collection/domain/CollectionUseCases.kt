@@ -3,6 +3,7 @@ package com.codingpit.muviss.feature.collection.domain
 import com.codingpit.muviss.core.common.AppClock
 import com.codingpit.muviss.core.common.concurrency.REFRESH_CONCURRENCY
 import com.codingpit.muviss.core.common.concurrency.mapBounded
+import com.codingpit.muviss.core.common.localEpochDayOf
 import com.codingpit.muviss.core.common.todayEpochDay
 import com.codingpit.muviss.models.MediaDetails
 import com.codingpit.muviss.models.MediaId
@@ -162,6 +163,6 @@ class RefreshAndFindNewEpisodesUseCase(
             repository.refreshSnapshotCounted(details)
         }.filterNotNull()
         val mutedMediaIds = before.filter { it.notificationsMuted }.map { it.mediaId }.toSet()
-        return NewEpisodesCalculator.diff(before, refreshed, mutedMediaIds, clock.todayEpochDay())
+        return NewEpisodesCalculator.diff(before, refreshed, mutedMediaIds, clock.todayEpochDay(), clock::localEpochDayOf)
     }
 }

@@ -1,5 +1,6 @@
 package com.codingpit.muviss.feature.collection.domain
 
+import com.codingpit.muviss.core.common.epochDayOf
 import com.codingpit.muviss.models.Episode
 import com.codingpit.muviss.models.EpisodeId
 import com.codingpit.muviss.models.MediaDetails
@@ -62,7 +63,7 @@ class SpecialsAlertTest {
             ),
         )
 
-        val alerts = NewEpisodesCalculator.diff(before, after, mutedMediaIds = emptySet(), todayEpochDay = 100L)
+        val alerts = NewEpisodesCalculator.diff(before, after, mutedMediaIds = emptySet(), todayEpochDay = 100L, addedEpochDayOf = ::epochDayOf)
 
         assertTrue(alerts.isEmpty(), "a special is not a new episode: $alerts")
     }
@@ -77,7 +78,7 @@ class SpecialsAlertTest {
             ),
         )
 
-        val alert = NewEpisodesCalculator.diff(before, after, mutedMediaIds = emptySet(), todayEpochDay = 100L).single()
+        val alert = NewEpisodesCalculator.diff(before, after, mutedMediaIds = emptySet(), todayEpochDay = 100L, addedEpochDayOf = ::epochDayOf).single()
 
         assertEquals(1, alert.newEpisodeCount)
         assertEquals("S01E03", alert.latestEpisodeLabel)

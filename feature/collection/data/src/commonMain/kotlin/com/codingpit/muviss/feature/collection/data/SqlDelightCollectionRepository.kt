@@ -199,7 +199,9 @@ class SqlDelightCollectionRepository(
      * The counts to store for [details] over the [existing] row. A season the source could not serve (#1781) is counted
      * from the stored catalog, and the stored counts are never lowered while one is out: a lower count would show the
      * title as watched, and its old episodes would be reported as new when the season returns. When the catalog does not
-     * have the season, the stored counts stay as they are.
+     * have the season, the stored counts stay as they are. A new title ([existing] null) has no counts to keep and is
+     * stored short; `NewEpisodesCalculator` never reports an episode that aired by its add day, so that season's return
+     * is not announced.
      */
     private fun snapshotCounts(full: MediaDetails, unavailableSeasons: Set<Int>, existing: StoredEntry?): SnapshotCounts {
         val counted = SnapshotCounts(full.totalEpisodeCount().toLong(), full.airedEpisodeCount(clock.todayEpochDay()).toLong())

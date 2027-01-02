@@ -60,23 +60,48 @@ class UnavailableSeasonSnapshotTest {
     @Test
     fun without_a_stored_catalog_new_episodes_elsewhere_are_reported_once_the_season_returns() = runTest {
         repository.upsertSnapshot(details(season(1, 2), season(2, 2)))
+        clock.advanceTo(LATER_MS)
 
-        assertEquals(emptyList(), refreshWith(details(season(1, 5), unavailable = setOf(2))))
+        assertEquals(emptyList(), refreshWith(details(season(1, 2, new = 3), unavailable = setOf(2))))
         assertCounts(aired = 4, total = 4)
 
-        assertEquals(listOf(3), refreshWith(details(season(1, 5), season(2, 2))).map { it.newEpisodeCount })
+        assertEquals(listOf(3), refreshWith(details(season(1, 2, new = 3), season(2, 2))).map { it.newEpisodeCount })
     }
 
     @Test
     fun a_stored_season_is_counted_so_new_episodes_elsewhere_are_reported_once() = runTest {
         repository.upsertSnapshot(details(season(1, 2), season(2, 2)))
         store(season(2, 2))
-        val outage = details(season(1, 3), unavailable = setOf(2))
+        clock.advanceTo(LATER_MS)
+        val outage = details(season(1, 2, new = 1), unavailable = setOf(2))
 
         assertEquals(listOf(1), refreshWith(outage).map { it.newEpisodeCount })
         assertCounts(aired = 5, total = 5)
 
-        assertEquals(emptyList(), refreshWith(details(season(1, 3), season(2, 2))))
+        assertEquals(emptyList(), refreshWith(details(season(1, 2, new = 1), season(2, 2))))
+    }
+
+    @Test
+    fun a_title_added_during_the_outage_does_not_announce_the_old_episodes_of_the_returning_season() = runTest {
+        repository.upsertSnapshot(details(season(1, 2), unavailable = setOf(2)))
+        assertCounts(aired = 2, total = 2)
+        clock.advanceTo(LATER_MS)
+
+        assertEquals(emptyList(), refreshWith(details(season(1, 2), unavailable = setOf(2))))
+        assertEquals(emptyList(), refreshWith(details(season(1, 2), season(2, 2))))
+        assertCounts(aired = 4, total = 4)
+    }
+
+    @Test
+    fun a_title_added_during_the_outage_announces_an_episode_that_aired_after_it_was_added() = runTest {
+        repository.upsertSnapshot(details(season(1, 2), unavailable = setOf(2)))
+        clock.advanceTo(LATER_MS)
+
+        assertEquals(emptyList(), refreshWith(details(season(1, 2, new = 1), unavailable = setOf(2))))
+        assertEquals(listOf(1), refreshWith(details(season(1, 2, new = 1), season(2, 2))).map { it.newEpisodeCount })
+        assertCounts(aired = 5, total = 5)
+
+        assertEquals(listOf(1), refreshWith(details(season(1, 2, new = 2), season(2, 2))).map { it.newEpisodeCount })
     }
 
     @Test
@@ -138,10 +163,13 @@ class UnavailableSeasonSnapshotTest {
         unavailableSeasons = unavailable,
     )
 
-    private fun season(number: Int, episodes: Int) = Season(
+    /** [episodes] aired on day 1, before the title is added on day 100; [new] more aired on [NEW_AIR_DAY], after it. */
+    private fun season(number: Int, episodes: Int, new: Int = 0) = Season(
         number,
         "Season $number",
-        (1..episodes).map { Episode(EpisodeId(show, number, it), number, it, "Episode $it", airDateEpochDay = 1L) },
+        (1..episodes + new).map {
+            Episode(EpisodeId(show, number, it), number, it, "Episode $it", airDateEpochDay = if (it <= episodes) 1L else NEW_AIR_DAY)
+        },
     )
 
     private suspend fun store(season: Season) = season.episodes.forEach {
@@ -152,3 +180,6 @@ class UnavailableSeasonSnapshotTest {
         database.episodeProgressQueries.upsert(it.id.toString(), show.toString(), season.number.toLong(), it.episodeNumber.toLong(), true, 1L, false)
     }
 }
+
+private const val NEW_AIR_DAY = 150L
+private const val LATER_MS = 200L * 86_400_000L

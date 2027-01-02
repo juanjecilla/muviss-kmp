@@ -43,6 +43,21 @@ fun MediaDetails.airedEpisodeCount(todayEpochDay: Long): Int = when (type) {
 }
 
 /**
+ * Regular episodes that aired after [afterEpochDay] and by [todayEpochDay]: the most a new-episode alert may report for
+ * a title added on [afterEpochDay] (see [NewEpisodesCalculator]). A movie is not capped.
+ */
+fun MediaDetails.episodesAiredAfter(afterEpochDay: Long, todayEpochDay: Long): Int = when (type) {
+    MediaType.MOVIE -> Int.MAX_VALUE
+
+    MediaType.TV -> regularSeasons().sumOf { season ->
+        season.episodes.count { episode ->
+            val airDate = episode.airDateEpochDay
+            airDate != null && airDate > afterEpochDay && airDate <= todayEpochDay
+        }
+    }
+}
+
+/**
  * The latest aired regular episode's "SxxExx" label (e.g. "S02E05"), or null for a
  * movie or a show with nothing aired yet. Ties (same air date) resolve to the
  * highest season/episode number, matching how TMDB orders a season's episode

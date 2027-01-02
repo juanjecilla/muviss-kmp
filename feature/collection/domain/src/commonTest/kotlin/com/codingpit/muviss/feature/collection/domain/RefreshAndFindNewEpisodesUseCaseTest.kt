@@ -75,7 +75,7 @@ class RefreshAndFindNewEpisodesUseCaseTest {
     private val severance = MediaId.tmdbTv("95396")
     private val theBear = MediaId.tmdbTv("136315")
 
-    private fun entry(mediaId: MediaId, title: String, airedEpisodes: Int, muted: Boolean = false) = CollectionEntry(
+    private fun entry(mediaId: MediaId, title: String, airedEpisodes: Int, muted: Boolean = false, addedAtEpochMs: Long = 0L) = CollectionEntry(
         mediaId = mediaId,
         title = title,
         posterUrl = null,
@@ -84,7 +84,7 @@ class RefreshAndFindNewEpisodesUseCaseTest {
         totalEpisodes = 10,
         airedEpisodes = airedEpisodes,
         favorite = false,
-        addedAtEpochMs = 0L,
+        addedAtEpochMs = addedAtEpochMs,
         notificationsMuted = muted,
     )
 
@@ -119,6 +119,20 @@ class RefreshAndFindNewEpisodesUseCaseTest {
 
         assertEquals(NewEpisodeNotification(severance, "Severance", newEpisodeCount = 1, latestEpisodeLabel = "S02E05"), result.single())
         assertEquals(1, repository.upsertedDetails.size) // the refreshed snapshot was persisted too.
+    }
+
+    /** The add day an alert is capped at is the person's local day, like `todayEpochDay` (#1781 review). */
+    @Test
+    fun an_episode_that_aired_on_the_local_add_day_is_not_reported_as_new() = runTest {
+        // 20:00 UTC the day before today is already today at UTC+5, the day the new episode is dated.
+        val addedAt = TODAY_EPOCH_MS - 4L * 3_600_000L
+        val repository = FakeCollectionRepository(listOf(entry(severance, "Severance", airedEpisodes = 4, addedAtEpochMs = addedAt)))
+        val snapshotSource = FakeMediaSnapshotSource(
+            mapOf(severance to Result.success(tvDetailsWithNewEpisode(severance, "Severance", priorAiredCount = 4, newSeason = 2, newNumber = 5))),
+        )
+        val useCase = RefreshAndFindNewEpisodesUseCase(repository, snapshotSource, FakeClock(TODAY_EPOCH_MS, utcOffsetMs = 5L * 3_600_000L))
+
+        assertEquals(emptyList(), useCase())
     }
 
     /**
