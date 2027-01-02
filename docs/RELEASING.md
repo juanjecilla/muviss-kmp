@@ -543,7 +543,10 @@ an approval and a snapshot from different attempts ever reach it.
   only the head changed, and a path both changed differently holds, even when git
   merged it cleanly); and `CHANGELOG.md` must be the union of both sides,
   recomputed. Any difference holds with the path named on the release issue, and
-  nothing is pushed. A main that moved since the build holds too (no force).
+  nothing is pushed. A main that moved since the build holds too (no force), and
+  so does a release branch that is no longer at the head the union was built
+  from (#1393), with the window described under **A release branch conflicts
+  with main**.
   Main's own changes since the merge base (for example a hotfix the release
   branch does not contain) pass this check, because they are exactly main's side.
   They were checked when they merged into main, not together with this head, and
@@ -923,7 +926,8 @@ that head, and the newest RC is built from it. The run builds the union of both 
 (parents `[main, head]`, every other path the clean three-way result, the
 changelog recomputed), and pushes it to **main** as the release App with a plain
 push that holds if main moved, or if the release branch is no longer at the
-approved head when the push starts. It never pushes to the release branch. GitHub then
+approved head when the push starts. The Sunday step's push holds the same way,
+for the head its gates read. It never pushes to the release branch. GitHub then
 marks the PR merged, and `release.yml` should tag the merge commit (not yet run
 live: a PR closed by a push, rather than by `gh pr merge`, is unproven, and the
 run's summary asks for the tag to be checked). The required contexts are read
@@ -932,6 +936,15 @@ has not reported on that head holds the run. The union commit itself gets no
 checks: the PR-only contexts never ran on it (#882), so, as on the Sunday step
 (#854), nothing reads it. Any other conflict holds at once, with its paths.
 `action=merge` never resolves a conflict.
+
+The union push is guarded, not atomic (#1393). Both paths read main and the
+release branch in one `git ls-remote` and then push. A commit that lands on the
+release branch between the two is not seen: main gets the union of the checked
+head, the newer commit stays off main, and the push does not close the release
+PR. Nothing unchecked reaches main. Check the branch for such a commit if the PR
+stays open after a union. `ship` also reads the approval and the review decision
+in its wait step, not at the push, so a request for changes or a dismissed
+approval filed between the last poll and the push is not seen either.
 
 When a `release/X.Y.Z` PR cannot merge into main by that route, a person merges
 main into the branch by hand. Nothing else does it. That is the case when:

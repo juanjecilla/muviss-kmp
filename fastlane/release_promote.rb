@@ -842,10 +842,12 @@ class ReleasePromotion
     return "#{refused}; git also conflicts in #{built[:conflicts].join(', ')}, which is not allow-listed" if built[:status] == :blocked
     return "#{refused}; the union of release/#{version} is not main's side plus CHANGELOG.md (#854): #{built[:reason]}; nothing was pushed" if built[:status] == :unverified
 
-    @git.push_main(built[:commit], expected: main)
+    @git.push_main(built[:commit], expected: main, branch: "#{ReleaseGates::BRANCH_PREFIX}#{version}", head: facts[:head])
     nil
   rescue ReleaseMerge::MainMoved
     "main moved while release/#{version} was being merged; nothing was pushed, and the step is retried next Sunday"
+  rescue ReleaseMerge::BranchMoved
+    "release/#{version} moved while it was being merged; nothing was pushed, and the next Sunday judges the new head"
   rescue StandardError => e
     failure("push the merged main", e)
   end
@@ -1085,8 +1087,8 @@ module ReleasePromotionAdapters
       ReleaseMerge::Repo.new.drift(main, built_from, version)
     end
 
-    def push_main(sha, expected:)
-      ReleaseMerge::Repo.new.push_main(sha, expected: expected)
+    def push_main(sha, expected:, branch: nil, head: nil)
+      ReleaseMerge::Repo.new.push_main(sha, expected: expected, branch: branch, head: head)
     end
 
     def verify_union(commit, main:, head:)
