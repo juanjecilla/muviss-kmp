@@ -227,6 +227,9 @@ jobs:
           find scripts/ci -name '*.sh' -print0 | xargs -0 -r shellcheck
       - name: Release scripts
         run: scripts/release/test/release-scripts-test.sh
+      # The build logs a notice when sync is on without its Supabase values (#1397).
+      - name: Sync configuration notice test
+        run: scripts/release/test/sync-config-notice-test.sh
       # The device scripts refuse the local stack before any call, and a failed
       # session or cleanup fails closed; stubs stand in for adb, supabase and curl (#940, #936).
       - name: Sync scripts test
