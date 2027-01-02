@@ -152,6 +152,8 @@ class SqlDelightCollectionRepository(
             revisitWillingness = existing?.revisitWillingness,
             coWatchPinned = existing?.coWatchPinned ?: false,
         )
+        // The floor above was read before the insert; a tick in between is caught here, in one statement.
+        queries.raiseAiredToSeen(listOf(id))
         Unit
     }
 
@@ -172,39 +174,75 @@ class SqlDelightCollectionRepository(
      *
      * Reads the catalog once ([withCachedSeasons]) and counts and stores from that read. Returns the filled details,
      * so a caller that diffs against the stored counts sees the same seasons they were counted from.
+     *
+     * The stored counts are never read here: a refresh writes them in one statement (see "The snapshot counts" on
+     * [snapshotCounts]), so a count read before a concurrent refresh raised it cannot be written back over the raise.
      */
     private suspend fun refreshCounted(details: MediaDetails): MediaDetails {
         val id = details.summary.id.toString()
         val full = withCachedSeasons(details)
-        val existing = if (details.unavailableSeasons.isEmpty()) null else queries.selectById(id).awaitAsOneOrNull()
-        val counts = snapshotCounts(full, details.unavailableSeasons, existing)
-        queries.updateSnapshot(
-            title = details.summary.title,
-            posterUrl = details.summary.posterUrl,
-            releaseYear = details.summary.year?.toLong(),
-            productionStatus = details.productionStatus.name,
-            totalEpisodes = counts.total,
-            airedEpisodes = counts.aired,
-            genres = details.genres.joinToString(","),
-            genreIds = details.summary.genreIds.joinToString(","),
-            runtimeMinutes = details.estimatedRuntimeMinutes()?.toLong(),
-            mediaId = id,
-        )
+        val counted = countedFrom(full)
+        val title = details.summary.title
+        val posterUrl = details.summary.posterUrl
+        val year = details.summary.year?.toLong()
+        val status = details.productionStatus.name
+        val genres = details.genres.joinToString(",")
+        val genreIds = details.summary.genreIds.joinToString(",")
+        val runtime = details.estimatedRuntimeMinutes()?.toLong()
+        if (details.unavailableSeasons.none { it >= 1 }) {
+            queries.updateSnapshot(
+                title = title, posterUrl = posterUrl, releaseYear = year, productionStatus = status,
+                totalEpisodes = counted.total, airedEpisodes = counted.aired,
+                genres = genres, genreIds = genreIds, runtimeMinutes = runtime, mediaId = id,
+            )
+        } else {
+            // A regular season is out: raise only. Without the season in the catalog the count is short, so it raises
+            // nothing (0); with it, the count from the catalog may raise the stored one.
+            val raiseTo = if (full.countsAreComplete) counted else SnapshotCounts(0, 0)
+            queries.updateSnapshotRaisingCounts(
+                title = title, posterUrl = posterUrl, releaseYear = year, productionStatus = status,
+                totalEpisodes = raiseTo.total, airedEpisodes = raiseTo.aired,
+                genres = genres, genreIds = genreIds, runtimeMinutes = runtime, mediaId = id,
+            )
+        }
         return full
     }
 
     private class SnapshotCounts(val total: Long, val aired: Long)
 
+    private fun countedFrom(full: MediaDetails) = SnapshotCounts(full.totalEpisodeCount().toLong(), full.airedEpisodeCount(clock.todayEpochDay()).toLong())
+
     /**
-     * The counts to store for [details] over the [existing] row. A season the source could not serve (#1781) is counted
-     * from the stored catalog, and the stored counts are never lowered while one is out: a lower count would show the
-     * title as watched, and its old episodes would be reported as new when the season returns. When the catalog does not
-     * have the season, the stored counts stay as they are. A new title ([existing] null) has no counts to keep and is
-     * stored short; `NewEpisodesCalculator` never reports an episode that aired by its add day, so that season's return
-     * is not announced.
+     * The counts [upsertSnapshot] inserts for [full] over the [existing] row (absent or removed; a live row takes
+     * [refreshCounted]). A season the source could not serve (#1781) is counted from the stored catalog, and the stored
+     * counts are never lowered while one is out: a lower count would show the title as watched, and its old episodes
+     * would be reported as new when the season returns. When the catalog does not have the season, the stored counts
+     * stay as they are. A new title ([existing] null) has no counts to keep and is stored short; `NewEpisodesCalculator`
+     * never reports an episode that aired by its add day, so that season's return is not announced.
+     *
+     * ## The snapshot counts (`totalEpisodes`, `airedEpisodes`)
+     *
+     * Every write, what may lower a count, and what feeds it:
+     *
+     * | Write | Query | May lower? | Fed by |
+     * |---|---|---|---|
+     * | Complete refresh (no regular season out) | `updateSnapshot` | Yes, to the provider's count (a season the show no longer lists), never below the regular ticks | the provider + catalog, no stored read |
+     * | Outage refresh (a regular season out) | `updateSnapshotRaisingCounts` | No: `MAX(candidate, stored, ticks)`, candidate 0 when the catalog lacks the season | the provider + catalog; the stored count is read inside the statement |
+     * | Add or re-add | `upsert` (INSERT OR REPLACE), then `raiseAiredToSeen` | Replaces a removed row's counts with [snapshotCounts] | a read of the removed row and the ticks |
+     * | Tick outran the snapshot | `raiseSnapshotAired` (progress) | No (`WHERE airedEpisodes < :aired`) | the tick's own transaction |
+     * | Sync pull, backup restore | `raiseAiredToSeen` | No (`WHERE airedEpisodes < ticks`) | the ticks, inside the statement |
+     *
+     * Concurrency: no refresh reads a stored count before writing one, so two refreshes of one title end with the
+     * later statement's answer for a complete one, and never below the other's for an outage one. The one remaining
+     * read-then-write is the add: it reads a removed row that no refresh writes (both refresh queries match
+     * `deleted = 0` only), so only another membership change can race it, and that is last-writer-wins for every
+     * column. Its ticks floor is re-applied in SQL after the insert (`raiseAiredToSeen`), so a tick landing between
+     * the read and the insert cannot leave more seen than aired. There is deliberately no transaction on the refresh
+     * path: a single statement needs none, and a transaction's END can be left unawaited by a cancelled caller on the
+     * web driver (#1406).
      */
     private fun snapshotCounts(full: MediaDetails, unavailableSeasons: Set<Int>, existing: StoredEntry?): SnapshotCounts {
-        val counted = SnapshotCounts(full.totalEpisodeCount().toLong(), full.airedEpisodeCount(clock.todayEpochDay()).toLong())
+        val counted = countedFrom(full)
         return when {
             existing == null || unavailableSeasons.none { it >= 1 } -> counted
             !full.countsAreComplete -> SnapshotCounts(existing.totalEpisodes, existing.airedEpisodes)
