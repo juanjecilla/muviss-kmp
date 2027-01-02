@@ -45,6 +45,21 @@ module ReleaseStages
 
   module_function
 
+  # The nightly check's names for a release line (release_mergeability.rb raises them; the Sunday step reads them).
+  def blocker_title(version)
+    "Release #{version} does not merge into main"
+  end
+
+  def sync_branch(version)
+    "sync/main-into-release-#{version}"
+  end
+
+  # Whether a PR row of gh (author, isCrossRepository) is the release App's own, from this repository: gh prints a bot
+  # author as app/<slug>. Without the slug nothing counts.
+  def release_app_pr?(pr, app_slug)
+    !app_slug.to_s.empty? && pr["isCrossRepository"] == false && pr.dig("author", "login") == "app/#{app_slug}"
+  end
+
   # The Sunday after the cut: six days after a Monday cut (ADR 0030).
   def beta_on(cut_on)
     ahead = (7 - cut_on.wday) % 7

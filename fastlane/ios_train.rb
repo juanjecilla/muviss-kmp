@@ -82,7 +82,7 @@ module IosTrain
   # and an older version still pending release. A fact that could not be read is
   # nil and holds.
   def holds(step:, facts:)
-    reasons = ReleaseGates.shared_holds(facts)
+    reasons = ReleaseGates.shared_holds(facts, step: step)
     return reasons if facts[:rc_tag].nil?
 
     case facts[:ios_uploaded]
