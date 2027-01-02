@@ -1,6 +1,6 @@
 # Extra security scanners: Aikido, OpenSSF Scorecard, OSV-Scanner
 
-- **Status:** research, no decision
+- **Status:** decided 2027-01-02 (#1038): OpenSSF Scorecard added, report-only, without publishing (`.github/workflows/scorecard.yml`). Aikido is a separate trial (#2056). OSV-Scanner not added, as it duplicates Dependabot. The text below is the research as written before that.
 - **Issue:** #1038
 - **Sources checked:** 2026-12-05. Vendor pages and repos were read on that date. Anything not stated by a primary source is marked **unverified**.
 - **Scope:** Would any of these find something the existing tools miss in this repository (Gradle/Kotlin, npm, Swift, GitHub Actions)? What do they cost on a public repo, what access do they need, how noisy are they, and what is the recommendation?

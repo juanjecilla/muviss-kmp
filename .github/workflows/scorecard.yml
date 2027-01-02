@@ -1,0 +1,52 @@
+name: Scorecard
+
+# OpenSSF Scorecard (#1038): repository-practice checks, report-only. Weekly and
+# by hand, never on a pull request or a push, and not a required check.
+#
+# Results go to code scanning, not to an artifact: on a public repository any
+# signed-in user can download an artifact, while alerts need write access, and an
+# alert dismissed with a reason stays dismissed on later runs.
+#
+# `publish_results` is off, so this workflow sends nothing to OpenSSF's public API
+# and needs no `id-token`.
+#
+# Scorecard accepts the default branch only: a manual run from another branch fails.
+#
+# The action's pin fixes its action.yaml, which runs
+# ghcr.io/ossf/scorecard-action by version tag, not by digest.
+on:
+  schedule:
+    - cron: '43 6 * * 2'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  analysis:
+    name: Scorecard analysis
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Run Scorecard
+        uses: ossf/scorecard-action@23f22cd43608bae7a1f1fa2603d7314dee9538a5 # v2.6.0
+        with:
+          results_file: scorecard.sarif
+          results_format: sarif
+          publish_results: false
+
+      - name: Upload to code scanning
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          sarif_file: scorecard.sarif
