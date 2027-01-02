@@ -9,8 +9,8 @@
 #   ruby fastlane/release_promote.rb record-superseded X.Y.Z BY_VERSION   a hotfix took over X.Y.Z's staged production rollout (#1521)
 #   ruby fastlane/release_promote.rb retire X.Y.Z BY_VERSION   X.Y.Z never reached production; BY_VERSION carries its changes (#1571)
 #     retire reads what production carries from Play and refuses when the version's code or a later one is there,
-#     and refuses while the iOS track is in production or in flight. It is a manual command, not in any workflow, so
-#     it is not yet serialised with production changes (#1582); run it only while no play-promote run is in progress.
+#     and refuses while the iOS track is in production or in flight, or a release-rc.yml run of the version is
+#     unfinished (#1589). Run it from retire-release.yml, whose apply job is in the play-promote group (#1582).
 #   ruby fastlane/release_promote.rb record-testflight vX.Y.Z-rcN   the iOS RC job uploaded it to TestFlight internal (#604)
 #   ruby fastlane/release_promote.rb record-rc vX.Y.Z-rcN          release-rc.yml tagged the candidate: the issue's "Latest RC" (#695)
 #   ruby fastlane/release_promote.rb rc-track VERSION release|hotfix   the Play track a new candidate goes to (none for a hotfix)
@@ -103,6 +103,7 @@ module ReleaseGates
   # flight, the branch head being the RC, the RC built, CI green, the notes
   # written. Nothing platform-specific, so iOS (ios_train.rb) calls this too.
   def shared_holds(facts)
+    return ["the release candidates of this version could not be read"] if facts[:rc_tag].nil? && facts[:rc_unreadable]
     return ["no release candidate has been built for this version"] if facts[:rc_tag].nil?
 
     reasons = []
@@ -323,10 +324,17 @@ class ReleasePromotion
     confirm_no_unrecorded_upload(version, ios_never_built: ios_never_built) unless ios && ios["stage"] == ReleaseStages::DONE
     state = state.merge(ReleaseStages::IOS_KEY => ios.merge("stage" => ReleaseStages::DONE, "retired_in" => by, "holds" => [])) \
       if ios && ios["stage"] != ReleaseStages::DONE
+    # The RC workflow's jobs write the same marker and are not in retire's concurrency group (one pending run is all a
+    # group keeps, so a queued halt or record could be dropped there). So retire refuses while a run of this version is
+    # unfinished (#1589). Asked before the marker's last read below: a run that finished just now has already written,
+    # and that read sees it. A run that starts after this answer is the window that stays (docs/RELEASING.md).
+    runs = @github.unfinished_rc_runs(version)
+    raise "a release candidate run of #{version} is queued or running (#{runs.join(', ')}); nothing was retired. " \
+          "Run retire again when it has finished" unless runs.empty?
     # The check above read the marker earlier, and an upload can land in between (record-testflight writes the marker
     # from the upload job). The merge keeps a newer testflight_rc and the furthest stage, so DONE would be written over
     # it: the marker is read again here, and a track that took an upload is not ended. Nothing closes the window
-    # between this read and the write's own read; the retire command is manual (issue #1589).
+    # between this read and the write's own read (#647).
     _issue, fresh = find(version)
     raise "#{version}'s marker cannot be read again; nothing was retired" unless fresh
     fresh_ios = ReleaseStages.ios_of(fresh)
@@ -386,7 +394,7 @@ class ReleasePromotion
     return false unless state
 
     ios = ReleaseStages.ios_of(state)
-    return ios["stage"] == ReleaseStages::DONE && !ios["retired_in"].nil? if ios
+    return retired_marker?(ios) if ios # the track carries the same two fields
 
     # No iOS track (cut before ADR 0033): retire recorded the retirement on the top-level marker and created no track,
     # so that marker is the answer. Without it the next branch push would upload to a closed version (review on #1572).
@@ -518,6 +526,10 @@ class ReleasePromotion
 
   # The iOS RC job uploaded this RC to TestFlight internal (#604). Only the marker's iOS track changes:
   # no comment, because every RC push would add one. A re-run for the same tag changes nothing.
+  #
+  # An upload that was in flight when its version was retired is the exception (#1596): it is reported for a person and
+  # nothing else. The marker is not written and the track is not put back in flight. The marker is asked again after the
+  # save, which hands back what the issue says now, so a retirement that landed during this record is reported too.
   def record_testflight(tag)
     version = tag[/\Av(\d+\.\d+\.\d+)-rc\d+\z/, 1]
     raise ArgumentError, "expected vX.Y.Z-rcN, got #{tag.inspect}" unless version
@@ -526,6 +538,8 @@ class ReleasePromotion
     return @out.puts("no release issue for #{version}; nothing to record") unless issue
     return @out.puts("the release issue for #{version} has no readable marker; nothing to record") unless state
 
+    return report_late_upload(issue, state, tag, version) if upload_after_retirement?(state)
+
     track = ReleaseStages.ios_of(state)
     return @out.puts("#{version} has no iOS track (cut before ADR 0033); nothing to record") unless track
     return if track["testflight_rc"] == tag
@@ -533,6 +547,7 @@ class ReleasePromotion
     state = state.merge(ReleaseStages::IOS_KEY => track.merge("testflight_rc" => tag))
     ReleaseStages.save(@github, issue, state)
     @out.puts "recorded #{tag} on the iOS track of #{version}"
+    report_late_upload(issue, state, tag, version) if upload_after_retirement?(state)
   end
 
   # release-rc.yml tagged a new candidate (#695). The release issue names the newest one, so its
@@ -610,6 +625,21 @@ class ReleasePromotion
 
   private
 
+  # Either record of a retirement: the version's, or its iOS track's.
+  def upload_after_retirement?(state)
+    ios = ReleaseStages.ios_of(state)
+    retired_marker?(state) || (!ios.nil? && retired_marker?(ios))
+  end
+
+  # The log line comes first, so the run shows it even when the comment cannot be posted.
+  def report_late_upload(issue, state, tag, version)
+    by = state["retired_in"] || ReleaseStages.ios_of(state)["retired_in"]
+    fact = "#{tag} reached TestFlight after #{version} was retired in #{by}"
+    @out.puts "::warning::#{fact}: the iOS track stays ended, and a person must deal with the build"
+    @github.comment(issue["number"], "#{fact}: its upload was already in flight. The iOS track stays ended, so no step " \
+                                     "promotes this build. If testers should not have it, expire it in App Store Connect (TestFlight).")
+  end
+
   # iOS is on the train for this version when it has an RC, a TestFlight upload, or has left its first stage,
   # and has neither finished nor been superseded. A version that never reached TestFlight is not waiting on
   # iOS (#430). An upload counts even while its external-beta step is held (#604): that is the case where
@@ -664,9 +694,11 @@ class ReleasePromotion
   def gather(state, step = nil)
     version = state["version"]
     branch = "#{ReleaseGates::BRANCH_PREFIX}#{version}"
-    rc = safe("latest RC") { @git.latest_rc(version) }
+    rc_read = false
+    rc = safe("latest RC") { @git.latest_rc(version).tap { rc_read = true } }
     facts = {
       rc_tag: rc,
+      rc_unreadable: !rc_read,
       step: step,
       rc_track: recorded_track(state, rc),
       others_in_beta: others_in_beta(version),
@@ -979,6 +1011,13 @@ module ReleasePromotionAdapters
       out.empty? ? nil : out
     end
 
+    # The links of the version's release-rc.yml runs that have not finished: every status but completed. A failed
+    # request raises, so the caller refuses rather than reading it as no run.
+    def unfinished_rc_runs(version)
+      gh("api", "--paginate", "repos/#{@repo}/actions/workflows/release-rc.yml/runs?branch=release/#{version}&per_page=100",
+         "--jq", '.workflow_runs[] | select(.status != "completed") | .html_url').lines.map(&:strip).reject(&:empty?)
+    end
+
     def checks_green?(sha)
       rows = gh("api", "--paginate", "repos/#{@repo}/commits/#{sha}/check-runs?filter=all&per_page=100", "--jq",
                 ".check_runs[] | {id, name, status, conclusion}")
@@ -1035,8 +1074,11 @@ module ReleasePromotionAdapters
   end
 
   class Git
+    # The newest RC that exists, here or on origin (#1591). A checkout that lacks a pushed tag must not name an older RC
+    # as the build it promotes or records. The newer tag's commit is then unknown here, and the step holds on that.
+    # An unreadable origin raises, for the same reason as in retire_rc_tags.
     def latest_rc(version)
-      rc_tags(version).max_by { |tag| tag[/-rc(\d+)\z/, 1].to_i }
+      retire_rc_tags(version).max_by { |tag| tag[/-rc(\d+)\z/, 1].to_i }
     end
 
     def rc_tags(version)

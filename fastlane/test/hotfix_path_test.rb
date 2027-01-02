@@ -27,7 +27,8 @@ class HotfixPathTest < Minitest::Test
     assert_equal "${{ steps.ios-retired.outputs.retired }}", rc.dig("jobs", "tag", "outputs", "ios_retired")
     assert_includes rc.dig("jobs", "ios", "if"), "needs.tag.outputs.ios_retired != 'true'"
     assert_equal "read", rc.dig("jobs", "tag", "permissions", "issues"), "the check reads issues the tag job already had"
-    assert_nil rc.dig("jobs", "ios", "permissions"), "the iOS job gains no permission"
+    assert_equal({ "contents" => "read", "issues" => "read" }, rc.dig("jobs", "ios", "permissions"),
+                 "the iOS job reads the release issue for its second check (#1596) and writes nothing")
   end
 
   def steps(job)
@@ -419,6 +420,43 @@ class HotfixPathTest < Minitest::Test
       stdout, stderr, status = Open3.capture3(full, "bash", "-e", "-c", script, chdir: dir)
       [status, File.read(out), stderr + stdout, dir]
     end
+  end
+
+  # #1596: the iOS job starts from the tag job's answer, and a retirement can land while it sets up. It asks once more
+  # right before the archive-and-upload step, and nothing after a skipped upload may claim one.
+  RECHECK = "Check again whether the iOS track was retired".freeze
+  IOS_UPLOAD = "Archive and upload to TestFlight (internal)".freeze
+
+  def test_the_ios_job_asks_again_right_before_its_upload
+    ios = steps(workflow("release-rc.yml").dig("jobs", "ios"))
+    names = ios.map { |s| s["name"].to_s }
+    assert_equal names.index(IOS_UPLOAD) - 1, names.index(RECHECK)
+    upload = step_named(ios, IOS_UPLOAD)
+    assert_includes upload["if"], "steps.retired-again.outputs.retired != 'true'"
+    assert_equal "retired-again", step_named(ios, RECHECK)["id"]
+    refute upload["env"].key?("GH_TOKEN"), "the build tooling holds no GitHub token"
+  end
+
+  def test_no_step_after_a_skipped_ios_upload_claims_one
+    ios = steps(workflow("release-rc.yml").dig("jobs", "ios"))
+    assert_equal "upload", step_named(ios, IOS_UPLOAD)["id"]
+    after = ios.drop(ios.index(step_named(ios, IOS_UPLOAD)) + 1)
+    assert_equal ["Note the TestFlight upload", "Upload dSYMs to Sentry", "Record the candidate"], after.map { |s| s["name"] }
+    after.each { |s| assert_includes s["if"], "steps.upload.outcome == 'success'", s["name"] }
+  end
+
+  def test_the_second_retirement_answer_is_written_and_an_unreadable_one_lets_the_upload_go_on
+    ask = lambda do |body|
+      status, output, log, = run_step("ios", RECHECK, env: { "TAG" => "v1.8.0-rc2", "GITHUB_STEP_SUMMARY" => "/dev/null" },
+                                                      fakes: { "ruby" => body })
+      assert status.success?, log
+      [output, log]
+    end
+    output, log = ask.call('[ "$2 $3" = "ios-retired 1.8.0" ] && echo true')
+    assert_equal "retired=true\n", output
+    assert_includes log, "1.8.0 was retired"
+    assert_equal "retired=false\n", ask.call("echo false").first
+    assert_equal "retired=false\n", ask.call("exit 1").first
   end
 
   def test_a_failed_track_read_fails_the_step_and_writes_no_output

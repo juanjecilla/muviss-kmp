@@ -233,10 +233,12 @@ class IosPromotion
     # branch is gone: the merge already passed the branch gates, so the RC is
     # the one that was merged and those gates are not asked again.
     merged = step == :production && state["merged_on"]
-    rc = (state["rc_tag"] || track["rc_tag"] if merged) || safe("latest RC") { @git.latest_rc(version) }
+    rc_read = false
+    rc = (state["rc_tag"] || track["rc_tag"] if merged) || safe("latest RC") { @git.latest_rc(version).tap { rc_read = true } }
     facts = {
       version: version,
       rc_tag: rc,
+      rc_unreadable: rc.nil? && !rc_read,
       blockers: safe("blockers") { @github.blockers(version) },
       fix_prs: merged ? [] : safe("PRs into the branch") { @github.open_prs_into(branch) },
     }

@@ -149,7 +149,8 @@ module ReleaseStages
   # read it before another writer landed would put its stale copy back; no precondition exists on an
   # issue body to refuse that. Instead each write starts from the body as it is now and applies only
   # what this writer changed: `base` is the marker it read, `mine` is what it wants. The write is then
-  # read back, and merged and written again if another write replaced it. Returns the state written.
+  # read back, and merged and written again if another write replaced it. Returns the marker it read back: another
+  # writer's change may have landed on top of this one, and the caller's next save must start from it (#1646).
   #
   # What remains: a write that lands between this writer's fresh read and its own PATCH is overwritten,
   # and the read back cannot tell, because it shows this writer's state. The window is those two calls.
@@ -161,7 +162,7 @@ module ReleaseStages
       merged = merge_marker(base, mine, fresh)
       github.update_issue(number, render(merged))
       readback = read_marker(github.issue_body(number), number)
-      return merged if merge_marker(base, mine, readback) == normalize(readback)
+      return normalize(readback) if merge_marker(base, mine, readback) == normalize(readback)
     end
     raise MarkerConflict, "the marker of issue ##{number} kept changing under the write; nothing was recorded"
   end
