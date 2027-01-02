@@ -157,8 +157,9 @@ class RefreshAndFindNewEpisodesUseCase(
         val before = repository.observeAll().first()
         val refreshed = before.mapBounded(concurrency) { entry ->
             val details = snapshotSource.fetch(entry.mediaId).getOrNull() ?: return@mapBounded null
-            // The same seasons the snapshot write counts, so the diff below agrees with what is stored (#1781).
-            repository.withCachedSeasons(details).also { repository.refreshSnapshot(it) }
+            // The seasons the snapshot write counted, from the same read, so the diff below agrees with what is stored
+            // (#1781). A second read of the catalog could see a save that landed in between (a race with another writer).
+            repository.refreshSnapshotCounted(details)
         }.filterNotNull()
         val mutedMediaIds = before.filter { it.notificationsMuted }.map { it.mediaId }.toSet()
         return NewEpisodesCalculator.diff(before, refreshed, mutedMediaIds, clock.todayEpochDay())

@@ -108,9 +108,14 @@ class EpisodeCatalogCache(
         erasures.write(token.erasures) {
             val current = revisionOf(mediaId) == token.revision
             val merged = if (current) keepingUnavailable(mediaId, FetchedCatalog(seasons, unavailableSeasons)) else addMissing(stored(mediaId), seasons)
-            store.save(mediaId, merged)
-            _catalogs.update { it + (mediaId to merged) }
-            bumpRevision(mediaId)
+            // The revision moves even when the save is cancelled after it committed: the store may already hold
+            // [merged], and a token taken before this write must stop being current (a later publish then only adds).
+            try {
+                store.save(mediaId, merged)
+                _catalogs.update { it + (mediaId to merged) }
+            } finally {
+                bumpRevision(mediaId)
+            }
         }
     }
 
@@ -160,9 +165,13 @@ class EpisodeCatalogCache(
             fetched.value.onSuccess { catalog ->
                 fetched.write {
                     val seasons = keepingUnavailable(id, catalog)
-                    store.save(id, seasons)
-                    _catalogs.update { it + (id to seasons) }
-                    bumpRevision(id)
+                    // Same as [publish]: the revision moves even if the save was cancelled after it committed.
+                    try {
+                        store.save(id, seasons)
+                        _catalogs.update { it + (id to seasons) }
+                    } finally {
+                        bumpRevision(id)
+                    }
                 }
             }.exceptionOrNull()
         }.filterNotNull()

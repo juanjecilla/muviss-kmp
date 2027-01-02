@@ -112,7 +112,7 @@ class SqlDelightCollectionRepository(
         // A title that is already in the library changes nothing the user said
         // by being "saved" again, so it takes the refresh path and is not synced.
         if (existing != null && !existing.deleted) {
-            updateSnapshot(id, details)
+            refreshCounted(details)
             return@mutate
         }
         val now = clock.nowEpochMs()
@@ -120,7 +120,8 @@ class SqlDelightCollectionRepository(
         // `updateSnapshot` does: the provider can report fewer aired episodes than this device already
         // ticked (a stale or partial catalog), and seen > aired throws in WatchProgress.
         val ticked = queries.seenCountFor(id).awaitAsOne()
-        val counts = snapshotCounts(details, existing)
+        val full = withCachedSeasons(details)
+        val counts = snapshotCounts(full, details.unavailableSeasons, existing)
         queries.upsert(
             mediaId = id,
             mediaType = details.type.wireName,
@@ -155,7 +156,12 @@ class SqlDelightCollectionRepository(
     }
 
     override suspend fun refreshSnapshot(details: MediaDetails) = withContext(dispatchers.io) {
-        updateSnapshot(details.summary.id.toString(), details)
+        refreshCounted(details)
+        Unit
+    }
+
+    override suspend fun refreshSnapshotCounted(details: MediaDetails): MediaDetails = withContext(dispatchers.io) {
+        refreshCounted(details)
     }
 
     /**
@@ -163,10 +169,15 @@ class SqlDelightCollectionRepository(
      * and dirty flag are deliberately left alone (see `updateSnapshot` in
      * `CollectionEntry.sq`): a refresh is not a user edit and must not compete
      * with one in last-write-wins.
+     *
+     * Reads the catalog once ([withCachedSeasons]) and counts and stores from that read. Returns the filled details,
+     * so a caller that diffs against the stored counts sees the same seasons they were counted from.
      */
-    private suspend fun updateSnapshot(id: String, details: MediaDetails) {
+    private suspend fun refreshCounted(details: MediaDetails): MediaDetails {
+        val id = details.summary.id.toString()
+        val full = withCachedSeasons(details)
         val existing = if (details.unavailableSeasons.isEmpty()) null else queries.selectById(id).awaitAsOneOrNull()
-        val counts = snapshotCounts(details, existing)
+        val counts = snapshotCounts(full, details.unavailableSeasons, existing)
         queries.updateSnapshot(
             title = details.summary.title,
             posterUrl = details.summary.posterUrl,
@@ -179,6 +190,7 @@ class SqlDelightCollectionRepository(
             runtimeMinutes = details.estimatedRuntimeMinutes()?.toLong(),
             mediaId = id,
         )
+        return full
     }
 
     private class SnapshotCounts(val total: Long, val aired: Long)
@@ -189,11 +201,10 @@ class SqlDelightCollectionRepository(
      * title as watched, and its old episodes would be reported as new when the season returns. When the catalog does not
      * have the season, the stored counts stay as they are.
      */
-    private suspend fun snapshotCounts(details: MediaDetails, existing: StoredEntry?): SnapshotCounts {
-        val full = withCachedSeasons(details)
+    private fun snapshotCounts(full: MediaDetails, unavailableSeasons: Set<Int>, existing: StoredEntry?): SnapshotCounts {
         val counted = SnapshotCounts(full.totalEpisodeCount().toLong(), full.airedEpisodeCount(clock.todayEpochDay()).toLong())
         return when {
-            existing == null || details.unavailableSeasons.none { it >= 1 } -> counted
+            existing == null || unavailableSeasons.none { it >= 1 } -> counted
             !full.countsAreComplete -> SnapshotCounts(existing.totalEpisodes, existing.airedEpisodes)
             else -> SnapshotCounts(maxOf(counted.total, existing.totalEpisodes), maxOf(counted.aired, existing.airedEpisodes))
         }

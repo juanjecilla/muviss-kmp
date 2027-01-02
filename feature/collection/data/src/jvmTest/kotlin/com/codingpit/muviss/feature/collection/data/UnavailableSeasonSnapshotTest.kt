@@ -99,6 +99,18 @@ class UnavailableSeasonSnapshotTest {
     }
 
     @Test
+    fun refreshSnapshotCounted_returns_the_seasons_its_counts_were_taken_from() = runTest {
+        repository.upsertSnapshot(details(season(1, 2), season(2, 2)))
+        store(season(2, 2))
+
+        val counted = repository.refreshSnapshotCounted(details(season(1, 3), unavailable = setOf(2)))
+
+        assertEquals(listOf(1, 2), counted.seasons.map { it.number })
+        assertEquals(5, counted.seasons.sumOf { it.episodes.size })
+        assertCounts(aired = 5, total = 5)
+    }
+
+    @Test
     fun a_season_the_show_no_longer_lists_still_lowers_the_counts() = runTest {
         repository.upsertSnapshot(details(season(1, 2), season(2, 2)))
 
