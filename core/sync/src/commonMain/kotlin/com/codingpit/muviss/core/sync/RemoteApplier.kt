@@ -251,7 +251,8 @@ internal class RemoteApplier(private val database: MuvissDatabase, private val c
                 note = change.note,
                 revisitWillingness = change.revisitWillingness,
                 coWatchPinned = change.coWatchPinned,
-                genreIds = change.genreIds,
+                // Only the provider is trusted to set the ids (#1975): the names cover the row until a refresh.
+                genreIds = "",
             )
 
             remoteWins(local.updatedAtEpochMs, local.isDirty, change.updatedAtEpochMs) -> queries.applyRemoteUserFields(

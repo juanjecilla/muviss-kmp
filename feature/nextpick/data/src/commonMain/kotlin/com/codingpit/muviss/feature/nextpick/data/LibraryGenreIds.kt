@@ -14,7 +14,8 @@ import kotlin.time.Duration.Companion.seconds
 /**
  * Maps the genre *names* a library snapshot stores back to TMDB ids (#547, ADR 0031, ADR 0032), so Muted
  * Genres and mood matching reach library titles. This is the fallback for a row without stored ids (#565):
- * a row added since then carries its ids (`collectionEntry.genreIds`) and never reaches this mapping.
+ * one added before the column, or one a sync pull or a backup restore created, whose ids are not trusted (#1975).
+ * A title added or refreshed on this device carries its ids (`collectionEntry.genreIds`) and skips this mapping.
  *
  * Lookup order per [MediaType], first hit wins:
  * 1. the live catalogue in the current language, when the device is online. Memoised per language and

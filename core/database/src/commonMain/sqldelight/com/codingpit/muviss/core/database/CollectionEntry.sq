@@ -30,7 +30,8 @@
 -- snapshot paths only: `upsert` on add (the one synced write that carries it), `updateSnapshot` on refresh (a
 -- backfill for rows added before this column, which never dirties the row). An empty value means "not known" and
 -- is what every older row holds; readers fall back to matching `genres` by name. A refresh that returns no ids keeps
--- the stored ones rather than erasing them, so the same rule holds on both snapshot paths.
+-- the stored ones rather than erasing them, so the same rule holds on both snapshot paths. Only the provider is trusted
+-- to set it (#1975): a pull and a backup restore ignore the ids they carry, and keep the ones this device holds.
 --
 -- `revisitWillingness` (nullable) and `coWatchPinned` were added for EPIC 41
 -- (co-watch, ADR 0022). Both are user-authored, so they sit with favorite /

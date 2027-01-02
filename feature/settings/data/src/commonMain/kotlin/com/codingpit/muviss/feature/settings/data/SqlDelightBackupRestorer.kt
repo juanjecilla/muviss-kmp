@@ -135,9 +135,9 @@ class SqlDelightBackupRestorer(
             airedEpisodes = row.airedEpisodes.toLong(),
             favorite = row.favorite,
             genres = row.genres,
-            // An older backup carries no ids. Keep the ids this device already holds for the row rather than write
-            // an empty one over them (the names are restored either way, so the row still maps).
-            genreIds = row.genreIds.ifEmpty { local?.genreIds.orEmpty() },
+            // Only the provider is trusted to set the ids (#1975), so the file's are ignored. This device's own are kept;
+            // without any, Next Pick maps the restored names until a refresh.
+            genreIds = local?.genreIds.orEmpty(),
             runtimeMinutes = row.runtimeMinutes?.toLong(),
             addedAtEpochMs = row.addedAtEpochMs,
             updatedAtEpochMs = row.updatedAtEpochMs,
