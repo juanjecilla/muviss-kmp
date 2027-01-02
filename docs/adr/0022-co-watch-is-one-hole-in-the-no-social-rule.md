@@ -6,14 +6,26 @@ Co-watch (EPIC 41) makes one user's data reachable by another user for the first
 
 ## The exception, stated narrowly
 
-Two accounts may link, by mutual consent, and each may publish a **Watch Pool** — a list of titles they would watch with that person — addressed to the other. Each device then computes a **Shortlist** locally. That is all. No feeds, no profiles other people can see, no activity, no comments, no follows, no discovery of who else uses the app.
+Two accounts may link, by mutual consent, and each may publish a **Watch Pool** — a list of titles they would watch with that person — addressed to the other. Each device then computes a **Shortlist** locally. Since the 2027-01-02 amendment, a user may also announce one **Joint Viewing** at a time to a Companion (accepted, not built). That is all. No feeds, no profiles other people can see, no activity, no comments, no follows, no discovery of who else uses the app.
 
 ## The four invariants
 
-1. **Read-only inbound.** A Companion's data is rendered, never applied. Nothing another user publishes writes your `WatchProgress`, your `CollectionEntry`, or anything else you own. ADR 0005's stored truth stays yours alone, which also means a mistake on their phone cannot corrupt your play counts or your watch streak.
+1. **Read-only inbound.** A Companion's data is rendered, or applied only by an explicit local confirmation of the person who owns the data (amended 2027-01-02). Nothing another user publishes by itself writes your `WatchProgress`, your `CollectionEntry`, or anything else you own. ADR 0005's stored truth stays yours alone, which also means a mistake on their phone cannot corrupt your play counts or your watch streak.
 2. **No co-owned state.** Every row has exactly one writer. Pins are per-person — a pin is a field in *your* pool that the other side renders, and "we both pinned it" is a computed agreement, not a shared document. This is what keeps ADR 0009's last-write-wins honest: it explicitly justified whole-row LWW by this being *"a personal, mostly-single-user-at-a-time tracker, not a live collaborative doc"*, and a co-owned, reorderable list would have made that false by construction.
-3. **Purpose-limited.** Only the Watch Pool crosses the wire. Raw watch history, episode ticks, plays, ratings and notes never leave the device. Revocation therefore means something: stop publishing, and there is nothing left server-side to read.
+3. **Purpose-limited.** Only the Watch Pool and an announced Joint Viewing cross the wire to a Companion (amended 2027-01-02). The rest of the watch history, episode ticks, plays, ratings and notes are never readable by another person. Revocation therefore means something: stop publishing, and there is nothing left server-side for them to read.
 4. **Flat policies only.** Every RLS policy stays a direct `auth.uid()` comparison. No subquery, no `security definer` RPC. There is no app server and no second line of defence, and the anon key ships in the binary — RLS *is* the access-control story, so it stays simple enough to read and prove.
+
+## Amendment (2027-01-02, #123): one announced viewing may be disclosed
+
+The owner accepted "we watched this together" as designed in `docs/research/watched-together.md`, option A. **It is not built**, and will not be until sync has launched. Until then no Play is readable by another person.
+
+- **What changes.** After watching, a user may announce one Play, one element and one time, to one Companion. That Companion's device shows a prompt. Only that person's own tap records a Play and a tick, through the ordinary local path. Declining writes nothing to their history and tells nobody.
+- **Invariant 1** now allows data to be applied by an explicit local confirmation of the person who owns it. Nothing is applied automatically, so a mistake on one phone still cannot change the other person's counts.
+- **Invariant 3** now names the Joint Viewing beside the Watch Pool. It is a separate disclosure with its own table. The pool still carries no ticks, plays, ratings or notes.
+- **Invariants 2 and 4 are unchanged.** The announcement has one writer, the sender. The recipient's Play is theirs. The recommended policy is flat, with a limit on the age of the row. A policy that also checks the link would need invariant 4 amended, and the owner has not chosen that (Question 13 in the design).
+- **What it costs.** A confirmed viewing stays with the Companion after an unlink, because it is their own history by then. An announcement nobody confirmed is withdrawn on unlink once the sender's device syncs, and its own age limit ends access if that never happens.
+
+This supersedes the "Cross-ticking" entry under Considered and rejected. Announcing every tick automatically, and applying a Companion's announcement without a tap, stay rejected.
 
 ## Consequences
 
