@@ -1,6 +1,6 @@
 # Muviss
 
-Muviss is a personal, user-focused tracker for movies and TV shows. Users discover titles, save them to a collection, and track how far they've watched. Offline-first; no social features, with one narrow exception — two people who have linked as Companions can each publish a Watch Pool and get a Shortlist of what to watch together (ADR 0022). There is nothing else: no feeds, no profiles others can see, no activity, no way to find anyone.
+Muviss is a personal, user-focused tracker for movies and TV shows. Users discover titles, save them to a collection, and track how far they've watched. Offline-first; no social features, with one narrow exception — two people who have linked as Companions can each publish a Watch Pool and get a Shortlist of what to watch together (ADR 0022). A Companion can also be told of one Joint Viewing at a time (accepted, not built). There is nothing else: no feeds, no profiles others can see, no activity, no way to find anyone.
 
 ## Language
 
@@ -230,8 +230,16 @@ An Invite Code carried as a tappable address that opens the app at the point of 
 _Avoid_: deep link (that is the mechanism, not the thing handed over).
 
 **Watch Pool**:
-The MediaItems the user publishes to a Companion — what they are willing to watch with that person. The only thing that ever leaves the device for another person to see; watch history, ticks, ratings and notes never do.
+The MediaItems the user publishes to a Companion — what they are willing to watch with that person. Apart from a Joint Viewing the user chooses to announce, the only thing that ever leaves the device for another person to see; the rest of the watch history, ticks, ratings and notes never do.
 _Avoid_: watchlist (that is a CollectionEntry with NotStarted status, and only the default source of a Pool); shared list (nobody co-owns a Pool); profile.
+
+**Joint Viewing**:
+One Play the user chooses to announce to one Companion as watched together. It carries one element and one time, and nothing else, and it is the only Play another person can ever see. Announced one at a time by the user, never automatically, and not part of the Watch Pool. Accepted, not built (#123).
+_Avoid_: cross-tick, shared watch, sync watch.
+
+**Joint Viewing Prompt**:
+What the Companion's device shows for a Joint Viewing. It is offered, never applied: accepting it records a Play and a tick that belong to the person who accepts, and declining it records nothing in their history and tells nobody. Accepted, not built (#123).
+_Avoid_: notification (nothing is pushed), request (the sender is not waiting for an answer).
 
 **Revisit Willingness**:
 The user's standing answer to whether they would watch an already-seen MediaItem again with someone. Intent the user authors and the app stores — unlike a Rewatch, which is derived from Plays and never stored.
