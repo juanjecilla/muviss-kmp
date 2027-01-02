@@ -369,6 +369,16 @@ jobs:
         if: steps.ready.outputs.ok == 'true' && steps.ready.outputs.sentry == 'true'
         run: command -v sentry-cli >/dev/null || brew install sentry-cli
 
+      # Sync (#1397): a build that enables sync without its Supabase values is unconfigured, and
+      # the log should say so. SYNC_ENABLED must match the archive step's value below.
+      - name: Sync configuration notice
+        if: steps.ready.outputs.ok == 'true'
+        env:
+          SYNC_ENABLED: 'true'
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+        run: scripts/release/sync-config-notice.sh
+
       # Archive the RC (cloud-managed signing, App Store export) and upload it to
       # TestFlight. Nothing is submitted for review here.
       - name: Archive and upload to TestFlight (internal)

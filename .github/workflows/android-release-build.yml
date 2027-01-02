@@ -67,6 +67,15 @@ jobs:
           echo "$KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
           echo "RELEASE_STORE_FILE=$KEYSTORE_PATH" >> "$GITHUB_ENV"
 
+      # Sync (#1397): a build that enables sync without its Supabase values is unconfigured, and
+      # the log should say so. SYNC_ENABLED must match the build step's value below.
+      - name: Sync configuration notice
+        env:
+          SYNC_ENABLED: 'true'
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+        run: scripts/release/sync-config-notice.sh
+
       - name: Build signed AAB
         env:
           RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
