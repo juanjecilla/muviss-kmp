@@ -38,6 +38,20 @@ private class FakeCollectionRepository(entries: List<CollectionEntry>) : Collect
         upsertedDetails += details
     }
 
+    /** What the first catalog read saw, when a test needs it to differ from the details passed in (a write raced it). */
+    var firstRead: MediaDetails? = null
+
+    /** What the snapshot counted, when a test needs it to differ from what the first read saw. */
+    var counted: MediaDetails? = null
+
+    override suspend fun withCachedSeasons(details: MediaDetails): MediaDetails = firstRead ?: details
+
+    override suspend fun refreshSnapshotCounted(details: MediaDetails): MediaDetails {
+        val result = counted ?: details
+        refreshSnapshot(result)
+        return result
+    }
+
     override suspend fun remove(mediaId: MediaId) = error("not used")
     override suspend fun setFavorite(mediaId: MediaId, favorite: Boolean) = error("not used")
     override suspend fun setNotificationsMuted(mediaId: MediaId, muted: Boolean) = error("not used")
@@ -61,7 +75,7 @@ class RefreshAndFindNewEpisodesUseCaseTest {
     private val severance = MediaId.tmdbTv("95396")
     private val theBear = MediaId.tmdbTv("136315")
 
-    private fun entry(mediaId: MediaId, title: String, airedEpisodes: Int, muted: Boolean = false) = CollectionEntry(
+    private fun entry(mediaId: MediaId, title: String, airedEpisodes: Int, muted: Boolean = false, addedAtEpochMs: Long = 0L) = CollectionEntry(
         mediaId = mediaId,
         title = title,
         posterUrl = null,
@@ -70,7 +84,7 @@ class RefreshAndFindNewEpisodesUseCaseTest {
         totalEpisodes = 10,
         airedEpisodes = airedEpisodes,
         favorite = false,
-        addedAtEpochMs = 0L,
+        addedAtEpochMs = addedAtEpochMs,
         notificationsMuted = muted,
     )
 
@@ -105,6 +119,40 @@ class RefreshAndFindNewEpisodesUseCaseTest {
 
         assertEquals(NewEpisodeNotification(severance, "Severance", newEpisodeCount = 1, latestEpisodeLabel = "S02E05"), result.single())
         assertEquals(1, repository.upsertedDetails.size) // the refreshed snapshot was persisted too.
+    }
+
+    /** The add day an alert is capped at is the person's local day, like `todayEpochDay` (#1781 review). */
+    @Test
+    fun an_episode_that_aired_on_the_local_add_day_is_not_reported_as_new() = runTest {
+        // 20:00 UTC the day before today is already today at UTC+5, the day the new episode is dated.
+        val addedAt = TODAY_EPOCH_MS - 4L * 3_600_000L
+        val repository = FakeCollectionRepository(listOf(entry(severance, "Severance", airedEpisodes = 4, addedAtEpochMs = addedAt)))
+        val snapshotSource = FakeMediaSnapshotSource(
+            mapOf(severance to Result.success(tvDetailsWithNewEpisode(severance, "Severance", priorAiredCount = 4, newSeason = 2, newNumber = 5))),
+        )
+        val useCase = RefreshAndFindNewEpisodesUseCase(repository, snapshotSource, FakeClock(TODAY_EPOCH_MS, utcOffsetMs = 5L * 3_600_000L))
+
+        assertEquals(emptyList(), useCase())
+    }
+
+    /**
+     * A catalog save between the refresh's two reads must not drop the notification: the diff takes the seasons the
+     * snapshot counted, not the ones an earlier read saw (#1781 review). The first read lacks the new season; the
+     * counted read has it.
+     */
+    @Test
+    fun a_catalog_save_between_two_reads_does_not_drop_the_notification() = runTest {
+        val repository = FakeCollectionRepository(listOf(entry(severance, "Severance", airedEpisodes = 4)))
+        val fetched = tvDetailsWithNewEpisode(severance, "Severance", priorAiredCount = 4, newSeason = 2, newNumber = 5)
+        repository.firstRead = fetched.copy(seasons = emptyList(), unavailableSeasons = setOf(2))
+        repository.counted = fetched
+        val snapshotSource = FakeMediaSnapshotSource(mapOf(severance to Result.success(fetched)))
+        val useCase = RefreshAndFindNewEpisodesUseCase(repository, snapshotSource, FakeClock(TODAY_EPOCH_MS))
+
+        val result = useCase()
+
+        assertEquals(NewEpisodeNotification(severance, "Severance", newEpisodeCount = 1, latestEpisodeLabel = "S02E05"), result.single())
+        assertEquals(fetched, repository.upsertedDetails.single())
     }
 
     @Test

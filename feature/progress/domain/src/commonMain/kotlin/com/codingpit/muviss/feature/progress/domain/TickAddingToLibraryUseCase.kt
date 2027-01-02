@@ -5,6 +5,7 @@ import com.codingpit.muviss.core.common.crash.reportFailure
 import com.codingpit.muviss.core.common.todayEpochDay
 import com.codingpit.muviss.feature.collection.api.CollectionApi
 import com.codingpit.muviss.feature.collection.api.LibraryState
+import com.codingpit.muviss.feature.progress.api.CatalogToken
 import com.codingpit.muviss.feature.progress.api.EpisodeOrdering
 import com.codingpit.muviss.feature.progress.api.LibraryTick
 import com.codingpit.muviss.feature.progress.api.LibraryTickResult
@@ -45,17 +46,23 @@ class TickAddingToLibraryUseCase(
     private val detector: CompletionDetector,
     private val catalog: EpisodeCatalogCache,
 ) {
+    /** The token a screen takes before its details load, to pass to [invoke] with those details. */
+    fun catalogToken(mediaId: MediaId): CatalogToken = catalog.token(mediaId)
+
     /**
      * [details] is what the screen has loaded. It may be null only when the title is saved or removed, because the
      * library then already holds everything the tick needs. An absent title with null details is refused: returns null
      * and writes nothing (#1183), so the caller can say why nothing happened.
+     *
+     * [token] is the catalog token the screen took before it loaded [details] (see [catalogToken]). Without one, the
+     * tick's publish only adds to the stored catalog: nothing says when the details were loaded, so they cannot replace.
      */
-    suspend operator fun invoke(mediaId: MediaId, details: MediaDetails?, tick: LibraryTick): LibraryTickResult? {
+    suspend operator fun invoke(mediaId: MediaId, details: MediaDetails?, tick: LibraryTick, token: CatalogToken? = null): LibraryTickResult? {
         // The details must be the title being ticked: adding or ticking another title's ids would write the wrong show.
         require(details == null || details.summary.id == mediaId) { "the details are for ${details?.summary?.id}, not $mediaId" }
-        // Before the first suspension: Delete all data may finish during the tick, and the catalog displayed now must not
-        // be written back after it (see EpisodeCatalogCache.publish).
-        val publication = catalog.publishRequest()
+        // Before the first suspension: Delete all data may finish during the tick, and the catalog this tick publishes must
+        // not be written back after it (see EpisodeCatalogCache.publish).
+        val publication = token?.takeIf { it.mediaId == mediaId } ?: catalog.unknownLoad(mediaId)
         val library = collectionApi()
         // Accepted residual (#1184, ADR 0037): the pre-tick status the Completion detector reads is taken before the
         // transaction, because it wraps the write (CompletionDetector.around). A write from another path in that gap can
@@ -92,8 +99,12 @@ class TickAddingToLibraryUseCase(
             // committed, to the stored copy and the in-memory one. Only a TV title has episodes to publish.
             // The tick is committed by now, so a failed publish is reported and dropped: it must not discard the result
             // Detail's Undo is built from.
-            if (details != null && mediaId.type == MediaType.TV && details.seasons.isNotEmpty()) {
-                runCatching { catalog.publish(mediaId, details.seasons, publication) }.reportFailure()
+            if (details != null && mediaId.type == MediaType.TV) {
+                // A season TMDB names as unavailable counts too: when every listed season 404s, the list is empty but the
+                // delisted stored seasons still have to go. An empty list with nothing unavailable publishes nothing.
+                if (details.seasons.isNotEmpty() || details.unavailableSeasons.isNotEmpty()) {
+                    runCatching { catalog.publish(mediaId, details.seasons, details.unavailableSeasons, publication) }.reportFailure()
+                }
             }
         }
         // Detection judges the title as incomplete before the tick: a title this write may add or restore has no

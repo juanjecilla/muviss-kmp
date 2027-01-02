@@ -3,6 +3,7 @@ package com.codingpit.muviss.feature.collection.domain
 import com.codingpit.muviss.core.common.AppClock
 import com.codingpit.muviss.core.common.concurrency.REFRESH_CONCURRENCY
 import com.codingpit.muviss.core.common.concurrency.mapBounded
+import com.codingpit.muviss.core.common.localEpochDayOf
 import com.codingpit.muviss.core.common.todayEpochDay
 import com.codingpit.muviss.models.MediaDetails
 import com.codingpit.muviss.models.MediaId
@@ -156,9 +157,12 @@ class RefreshAndFindNewEpisodesUseCase(
     suspend operator fun invoke(): List<NewEpisodeNotification> {
         val before = repository.observeAll().first()
         val refreshed = before.mapBounded(concurrency) { entry ->
-            snapshotSource.fetch(entry.mediaId).getOrNull()?.also { repository.refreshSnapshot(it) }
+            val details = snapshotSource.fetch(entry.mediaId).getOrNull() ?: return@mapBounded null
+            // The seasons the snapshot write counted, from the same read, so the diff below agrees with what is stored
+            // (#1781). A second read of the catalog could see a save that landed in between (a race with another writer).
+            repository.refreshSnapshotCounted(details)
         }.filterNotNull()
         val mutedMediaIds = before.filter { it.notificationsMuted }.map { it.mediaId }.toSet()
-        return NewEpisodesCalculator.diff(before, refreshed, mutedMediaIds, clock.todayEpochDay())
+        return NewEpisodesCalculator.diff(before, refreshed, mutedMediaIds, clock.todayEpochDay(), clock::localEpochDayOf)
     }
 }

@@ -28,6 +28,13 @@ data class NewEpisodeNotification(
  * individually (`CollectionEntry.notificationsMuted`); the global
  * notifications toggle (`SettingsRepository.notificationsEnabled`) is a
  * separate concern the caller checks before invoking this at all.
+ *
+ * A show's count is capped at the regular episodes that aired after the local day the title was added
+ * ([addedEpochDayOf] over [CollectionEntry.addedAtEpochMs]) and by [todayEpochDay]: anything that aired on or before
+ * that day was already part of the title when it was added, so it is never news. This is what keeps a baseline that
+ * was stored short from announcing old episodes: a title first added while a season could not be served (#1781) is
+ * counted without that season, and when the season comes back its old episodes only raise the stored count. The cost
+ * is that an episode the source back-dates to the add day or earlier is never announced (ADR 0015).
  */
 object NewEpisodesCalculator {
     fun diff(
@@ -35,15 +42,19 @@ object NewEpisodesCalculator {
         after: List<MediaDetails>,
         mutedMediaIds: Set<MediaId>,
         todayEpochDay: Long,
+        addedEpochDayOf: (addedAtEpochMs: Long) -> Long,
     ): List<NewEpisodeNotification> {
         val beforeByMediaId = before.associateBy { it.mediaId }
         return after.mapNotNull { details ->
             val mediaId = details.id
-            if (mediaId in mutedMediaIds) return@mapNotNull null
+            if (mediaId in mutedMediaIds || !details.countsAreComplete) return@mapNotNull null
 
             val previous = beforeByMediaId[mediaId] ?: return@mapNotNull null
             val newAiredCount = details.airedEpisodeCount(todayEpochDay)
-            val newEpisodeCount = newAiredCount - previous.airedEpisodes
+            val newEpisodeCount = minOf(
+                newAiredCount - previous.airedEpisodes,
+                details.episodesAiredAfter(addedEpochDayOf(previous.addedAtEpochMs), todayEpochDay),
+            )
             if (newEpisodeCount <= 0) return@mapNotNull null
 
             NewEpisodeNotification(

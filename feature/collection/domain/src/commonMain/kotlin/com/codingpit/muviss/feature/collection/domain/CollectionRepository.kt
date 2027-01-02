@@ -57,6 +57,21 @@ interface CollectionRepository {
      */
     suspend fun refreshSnapshot(details: MediaDetails)
 
+    /**
+     * [details] with its [MediaDetails.unavailableSeasons] filled from the stored episode catalog, where it has them
+     * (#1781, ADR 0015). Defaulted for the fakes, which store no catalog.
+     */
+    suspend fun withCachedSeasons(details: MediaDetails): MediaDetails = details
+
+    /**
+     * [refreshSnapshot], returning the details it counted: [withCachedSeasons] applied once, in the same read that
+     * decides the stored counts. A caller that diffs against what was stored must use these, not a second
+     * [withCachedSeasons] call, because a catalog write between two reads can change the seasons the diff sees (the
+     * details then disagree with the counts stored, and a new episode goes unreported). Defaulted for the fakes, which
+     * store no catalog and so have nothing to fill.
+     */
+    suspend fun refreshSnapshotCounted(details: MediaDetails): MediaDetails = withCachedSeasons(details).also { refreshSnapshot(it) }
+
     /** Soft-deletes the entry (the row is kept for a future sync change-log). */
     suspend fun remove(mediaId: MediaId)
 
