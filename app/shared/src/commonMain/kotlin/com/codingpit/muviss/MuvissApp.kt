@@ -365,10 +365,16 @@ internal fun coWatchEntry(availability: SyncAvailability, switchedOn: Boolean, o
  *
  * Unknown (null, before the stored copy is read) leaves the stack alone, so a restored co-watch screen is not
  * dropped on a cold start before the switch has a value.
+ *
+ * The effect is also keyed on the top back-stack entry: a tab switch that restores a saved stack (`navigateTo`
+ * saves and restores each tab's stack) can bring a Companions or Shortlist entry back on top while the switch stays
+ * off, and that restore changes no [enabled] value. Re-checking on every navigation pops it again. The check is a
+ * no-op when no co-watch entry is on the active stack, so the extra keys cost nothing.
  */
 @Composable
 internal fun CoWatchSwitchGuard(enabled: Boolean?, navController: NavController) {
-    LaunchedEffect(enabled) {
+    val topEntry by navController.currentBackStackEntryAsState()
+    LaunchedEffect(enabled, topEntry) {
         if (enabled == false) {
             navController.popBackStack<ShortlistRoute>(inclusive = true)
             navController.popBackStack<CompanionsRoute>(inclusive = true)
