@@ -63,7 +63,7 @@ class UpdateNoticeViewModel(
 
     /**
      * Called each time the Settings screen is resumed, not only when this view model is created: a tab switch restores
-     * the back-stack entry without re-running `init`. Opening Settings is the only moment a check can run (ADR 0041).
+     * the back-stack entry without re-running `init`. The other moment a check can run is app start (ADR 0041).
      * The use case decides whether it is due, so a visit inside the day, or with the switch off, touches nothing.
      *
      * The row is read again first, and after the check: a write from another desktop process on the same profile

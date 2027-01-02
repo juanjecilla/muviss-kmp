@@ -51,6 +51,7 @@ import com.codingpit.muviss.core.common.AppDispatchers
 import com.codingpit.muviss.core.common.crash.CrashReporter
 import com.codingpit.muviss.core.common.notifications.SystemNotificationSettings
 import com.codingpit.muviss.core.common.remoteconfig.RemoteConfig
+import com.codingpit.muviss.core.common.update.platformCanCheckForUpdates
 import com.codingpit.muviss.core.database.DatabaseDriverFactory
 import com.codingpit.muviss.core.database.PersistenceState
 import com.codingpit.muviss.core.database.PersistenceStatus
@@ -89,6 +90,7 @@ import com.codingpit.muviss.feature.search.ui.SearchRoute
 import com.codingpit.muviss.feature.search.ui.searchSection
 import com.codingpit.muviss.feature.settings.api.SettingsApi
 import com.codingpit.muviss.feature.settings.api.ThemeMode
+import com.codingpit.muviss.feature.settings.domain.CheckForUpdatesUseCase
 import com.codingpit.muviss.feature.settings.ui.ImportRoute
 import com.codingpit.muviss.feature.settings.ui.LocalSystemNotificationSettings
 import com.codingpit.muviss.feature.settings.ui.SettingsRoute
@@ -106,6 +108,7 @@ import org.koin.compose.koinInject
 import org.koin.compose.viewmodel.koinViewModel
 import org.koin.core.module.Module
 import org.koin.dsl.module
+import kotlin.coroutines.cancellation.CancellationException
 
 /**
  * Leaves a replayed introduction by popping it, but only while it is the top entry. Import can be opened over it
@@ -181,6 +184,7 @@ fun MuvissApp(
         AutoSyncOnForeground()
         AskForReviewAfterCompletion()
         RefreshRemoteConfigOnForeground()
+        CheckForUpdatesAtLaunch()
         CompleteOAuthOnRedirect(oauthCode, onOAuthCodeConsumed)
         MuvissTheme(darkTheme = darkTheme) {
             CompositionLocalProvider(
@@ -257,6 +261,26 @@ private fun RefreshRemoteConfigOnForeground() {
     val scope = rememberCoroutineScope()
     LifecycleEventEffect(Lifecycle.Event.ON_START) {
         scope.launch(io) { remoteConfig.refreshIfStale() }
+    }
+}
+
+/**
+ * The desktop update check at app start (#1463, ADR 0041). Once per launch, not on each return to the window; the
+ * use case holds the platform, switch and once-a-day gates. A check that fails is reported and never reaches the
+ * composition: the claim is a database write, and a locked file must not stop the app.
+ */
+@Composable
+private fun CheckForUpdatesAtLaunch() {
+    if (!platformCanCheckForUpdates) return
+    val check = koinInject<CheckForUpdatesUseCase>()
+    LaunchedEffect(check) {
+        try {
+            check()
+        } catch (cancellation: CancellationException) {
+            throw cancellation
+        } catch (@Suppress("TooGenericExceptionCaught") failure: Exception) {
+            CrashReporter.recordException(failure)
+        }
     }
 }
 
