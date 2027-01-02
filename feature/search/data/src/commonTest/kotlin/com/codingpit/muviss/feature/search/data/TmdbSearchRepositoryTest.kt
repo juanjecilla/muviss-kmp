@@ -3,6 +3,7 @@
 package com.codingpit.muviss.feature.search.data
 
 import com.codingpit.muviss.core.common.AppDispatchers
+import com.codingpit.muviss.core.network.DiscoverFilters
 import com.codingpit.muviss.core.network.MetadataLocale
 import com.codingpit.muviss.core.network.MetadataProvider
 import com.codingpit.muviss.core.network.MetadataProviderRegistry
@@ -40,6 +41,9 @@ private class FakeProvider(
     var lastWatchProvidersRegion: String? = null
     var lastDiscoverGenreId: String? = null
     var lastDiscoverExcluded: Set<String> = emptySet()
+    var filteredCalls = 0
+    var lastFilteredFresh: Boolean? = null
+    var lastFilteredRegion: String? = null
     var lastRecommendationsPage: Int? = null
     var lastSimilarPage: Int? = null
 
@@ -50,12 +54,20 @@ private class FakeProvider(
 
     override suspend fun trending(): List<MediaSummary> = results
 
+    override suspend fun summary(id: MediaId): MediaSummary = error("summary is not used by this test")
     override suspend fun details(id: MediaId): MediaDetails = MediaDetails(MediaSummary(id, "Title"))
 
     override suspend fun discover(type: MediaType, page: Int, genreId: String?, excludedGenreIds: Set<String>, fresh: Boolean): PagedResult<MediaSummary> {
         lastDiscoverGenreId = genreId
         lastDiscoverExcluded = excludedGenreIds
         return PagedResult(discoverResults, page = page, totalPages = page + 1)
+    }
+
+    override suspend fun discoverFiltered(type: MediaType, page: Int, filters: DiscoverFilters, fresh: Boolean): PagedResult<MediaSummary> {
+        filteredCalls++
+        lastFilteredFresh = fresh
+        lastFilteredRegion = filters.watchRegion
+        return PagedResult(emptyList(), page = page, totalPages = page)
     }
 
     override suspend fun genres(type: MediaType, fresh: Boolean): List<Genre> = genreList
@@ -130,6 +142,44 @@ class TmdbSearchRepositoryTest {
         assertTrue(result.isSuccess)
         assertEquals(listOf(summary), result.getOrThrow().items)
         assertEquals("878", provider.lastDiscoverGenreId)
+    }
+
+    @Test
+    fun discover_on_no_services_sends_no_request_rather_than_an_unrestricted_one() = runTest {
+        val provider = FakeProvider()
+        val result = repo(provider).discoverOnServices(MediaType.MOVIE, page = 1, services = emptySet(), excludedGenreIds = emptySet())
+
+        assertTrue(result.isSuccess)
+        assertTrue(result.getOrThrow().items.isEmpty())
+        assertEquals(0, provider.filteredCalls)
+    }
+
+    @Test
+    fun discover_on_services_sends_one_filtered_request() = runTest {
+        val provider = FakeProvider()
+        repo(provider).discoverOnServices(MediaType.MOVIE, page = 1, services = setOf(8), excludedGenreIds = emptySet())
+
+        assertEquals(1, provider.filteredCalls)
+    }
+
+    @Test
+    fun discover_on_services_passes_a_refresh_through_as_fresh_and_a_plain_browse_as_cached() = runTest {
+        val provider = FakeProvider()
+        repo(provider).discoverOnServices(MediaType.MOVIE, page = 1, services = setOf(8), excludedGenreIds = emptySet())
+        assertEquals(false, provider.lastFilteredFresh)
+
+        repo(provider).discoverOnServices(MediaType.MOVIE, page = 1, services = setOf(8), excludedGenreIds = emptySet(), fresh = true)
+        assertEquals(true, provider.lastFilteredFresh)
+    }
+
+    @Test
+    fun discover_on_services_asks_in_the_callers_region_and_otherwise_in_the_configured_one() = runTest {
+        val provider = FakeProvider()
+        repo(provider, TestLocale(region = "ES")).discoverOnServices(MediaType.MOVIE, page = 2, services = setOf(8), excludedGenreIds = emptySet(), region = "US")
+        assertEquals("US", provider.lastFilteredRegion, "a later page keeps the region its browse started in")
+
+        repo(provider, TestLocale(region = "ES")).discoverOnServices(MediaType.MOVIE, page = 1, services = setOf(8), excludedGenreIds = emptySet())
+        assertEquals("ES", provider.lastFilteredRegion)
     }
 
     @Test

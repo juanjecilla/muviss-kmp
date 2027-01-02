@@ -1,5 +1,8 @@
+@file:OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+
 package com.codingpit.muviss.feature.settings.ui
 
+import com.codingpit.muviss.core.common.erase.DataEraseFence
 import com.codingpit.muviss.core.common.notifications.NotificationPermissionRequester
 import com.codingpit.muviss.feature.settings.domain.ExportDataUseCase
 import com.codingpit.muviss.feature.settings.domain.GenreCatalog
@@ -72,7 +75,7 @@ class MutedGenresInitOrderTest {
             SetNotificationsEnabledUseCase(repository, NotificationPermissionRequester.Granted),
             SetCrashReportsEnabledUseCase(repository),
             MutedGenresActions(repository),
-            ExportDataUseCase(repository),
+            ExportDataUseCase(repository, DataEraseFence()),
             SetDeviceBackupEnabledUseCase(repository),
         )
         val vm = MutedGenresViewModel(ObserveSettingsUseCase(repository), actions, LoadGenresUseCase(genres))

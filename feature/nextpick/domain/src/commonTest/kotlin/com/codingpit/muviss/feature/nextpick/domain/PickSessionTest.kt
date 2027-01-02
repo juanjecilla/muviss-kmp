@@ -159,6 +159,16 @@ class PickSessionTest {
         )
     }
 
+    /** Owner decision (#928, 2026-12-04): at Standard length mood gives way to the services question; length stays four. */
+    @Test
+    fun anchored_standard_with_services_known_drops_mood_and_stays_at_four_questions() {
+        val context = PickContext(length = SessionLength.STANDARD, servicesKnown = true, anchorCandidate = finished)
+        val asked = questionsAskedWhenSkippingAll(context)
+        assertEquals(SessionLength.STANDARD.maxQuestions, asked.size)
+        assertTrue(PickQuestion.ERA_AND_SERVICES in asked)
+        assertFalse(PickQuestion.MOOD in asked)
+    }
+
     @Test
     fun an_anchored_standard_session_without_services_keeps_mood_in_its_four_slots() {
         val context = PickContext(length = SessionLength.STANDARD, anchorCandidate = finished)

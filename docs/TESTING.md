@@ -23,7 +23,8 @@ Kotlin warnings are errors in **main** source (`muviss.kmp.library`, #485), on e
 concrete target of the library and Compose modules and, since #493, on their shared
 metadata compilations (`commonMain`, `webMain`, …) too. The host modules apply neither
 convention and still only warn: `:app:androidApp`, `:app:desktopApp`, `:app:webApp` and
-`:app:baselineprofile`. Test source still warns (`runComposeUiTest` v2, #492). The
+`:app:baselineprofile`. Test source is held to the same bar (#492: Compose UI tests use the
+v2 entry point, and the test-compilation exclusion is gone). The
 `iosMain` metadata compilation is exempt from warnings-as-errors, not skipped: it still
 compiles (CI's `allMetadataJar` runs it), but its warnings stay warnings, because its
 KLIB loader warnings come from libraries, not our code (#493, #670). Two causes: version skew between Compose's and Google's
@@ -49,6 +50,7 @@ before the merge, and CI's clean checkout will not.
 | Screenshot | `src/jvmTest/resources/screenshots/` per module | `assertMatchesGolden(name)` inside `GoldenSurface`. Always pass `darkTheme` explicitly. Tolerance and the macOS/Linux font drift are in CLAUDE.md. |
 | Graph | `app/shared/.../AppGraphTest` | Builds the real Koin graph and resolves every contract — the only test that catches a peer `:api` construction cycle. |
 | Shape | `SyncChangeSetShapeTest`, `ExportShapeTest` | Pin which tables sync and which fields a backup carries, so neither changes by accident. |
+| Accessibility (device) | `feature/{search,triage}/ui/src/androidDeviceTest/` | Accessibility Test Framework over Search, Detail and the Triage deck on an x86_64 emulator (`a11y-emulator.yml`, #460). Not blocking. Run locally with `./gradlew :feature:search:ui:connectedAndroidDeviceTest :feature:triage:ui:connectedAndroidDeviceTest` and a single device, `ANDROID_SERIAL` set. |
 
 ## Do the blocking checks go red?
 
@@ -99,6 +101,7 @@ runs of `ci.yml` and `pr-guards.yml` on 2026-10-21 and re-checked step by step o
 | `supabase` lane (pgTAP, Deno) | Neither (#1300) |
 | Build-logic tests, metadata klibs, web compile | Neither |
 | `web-tests` | Not blocking: switched off (`if: false`), see EPICS.md "Web is deferred" |
+| `a11y-emulator` (Accessibility Test Framework, #460) | Not blocking, and not a ruleset check. Red proof: removing the back button's `contentDescription` fails `detailScreenPassesAccessibilityChecks` with `SpeakableTextPresentCheck` on that button's bounds. |
 
 ## Shared test code
 

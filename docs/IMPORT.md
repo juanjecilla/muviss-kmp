@@ -145,7 +145,14 @@ kept, and restoring the same file twice changes nothing. A backup from a
 newer app version is refused. A removal travels as a tombstone (#1074, #1070): a
 row removed on the exporting device is restored as removed here too, unless this
 device changed it more recently. A build from before tombstones restores such a row
-as live (see #1075). See `SqlDelightBackupRestorer`.
+as live (see #1075).
+
+**Restoring into an older build is an unsupported downgrade** (owner decision,
+2026-12-04, #1075). The file's `formatVersion` is not bumped for tombstones, so an
+older build reads it, ignores the `deleted` field it does not know, and can bring an
+unlike back as a live like on that device. The fix is to keep the app current, not
+to restore a newer backup into an older build. The file format and the version
+check are unchanged, and no code protects older builds. See `SqlDelightBackupRestorer`.
 
 ## Id mapping
 

@@ -127,7 +127,9 @@ class ReplacedRunsCliTest < Minitest::Test
       in ["api", "--paginate", %r{\Arepos/owner/repo/actions/runs/(\d+)/jobs}, *] then
         id = args[2][%r{runs/(\d+)/jobs}, 1].to_i
         list = jobs.fetch(id) { started.include?(id) ? [{ "started_at" => NOW.iso8601, "conclusion" => "success" }] : [] }
-        [list.map { |j| JSON.generate(j) }.join("\n"), 0]
+        # The `--jq` projection of Cli#jobs, applied to each raw job: a field it does not name never reaches the adapter.
+        fields = args.last[/\{([\w,]+)\}/, 1]&.split(",")
+        [list.map { |j| JSON.generate(fields ? j.slice(*fields) : j) }.join("\n"), 0]
       in ["api", "--paginate", %r{\Arepos/owner/repo/issues\?}, *] then
         [issues.map { |i| JSON.generate(i) }.join("\n"), 0]
       in ["api", "--paginate", %r{\Arepos/owner/repo/issues/(\d+)/comments}, *] then
@@ -286,5 +288,95 @@ class ReplacedRunsCliTest < Minitest::Test
     assert_equal 0, code, "a record never holds a release"
     assert_includes err.string, "::warning::"
     refute called
+  end
+
+  # CodeRabbit round 3 (#1518): release.yml's promote job waits in the play-promote group after its tag job ran.
+  def merge_run(id, promote_started:, conclusion: "cancelled")
+    ReplacedRuns::Run.new(id: id, workflow: "release.yml", conclusion: conclusion, created_at: NOW - 3600,
+                          url: "https://github.com/o/r/actions/runs/#{id}", started: true, event: "pull_request",
+                          title: "Release 1.7.1", promote_skipped: false, promote_started: promote_started)
+  end
+
+  def test_a_merge_whose_promote_job_was_replaced_after_its_tag_job_ran_is_reported
+    assert_equal [1], ReplacedRuns.replaced([merge_run(1, promote_started: false)], current_id: 99, now: NOW).map(&:id)
+  end
+
+  def test_a_merge_whose_promote_job_started_is_not_reported_as_replaced
+    assert_empty ReplacedRuns.replaced([merge_run(1, promote_started: true)], current_id: 99, now: NOW)
+  end
+
+  def test_a_merge_whose_promote_job_was_skipped_is_not_reported
+    run = merge_run(1, promote_started: false)
+    run.promote_skipped = true
+    assert_empty ReplacedRuns.replaced([run], current_id: 99, now: NOW)
+  end
+
+  def test_the_notice_for_a_merge_says_to_rerun_the_promotion_not_dispatch_it
+    text = ReplacedRuns.notice(merge_run(7, promote_started: false))
+    assert_includes text, "gh run rerun 7 --failed"
+    assert_includes text, "before its production step began"
+  end
+
+  # CodeRabbit round 4 (#1518): the Jobs API gives a job a started_at even when it was cancelled while queued. The
+  # fixtures are real payloads from this repository's Actions API (a queued-cancelled job, and one cancelled after
+  # its runner took it); only the name is changed to `promote`, the one field the rule reads for the job's role.
+  FIXTURES = File.expand_path("fixtures", __dir__)
+
+  def real_job(file, name: "promote")
+    JSON.parse(File.read(File.join(FIXTURES, file))).merge("name" => name)
+  end
+
+  # The Jobs API reply goes through the `--jq` projection in `Cli#jobs`, which must keep runner_id: release.yml's
+  # verdict turns on it (CodeRabbit round 8, #1518). The fake applies that projection to the real payloads, so a
+  # projection that drops a field fails these tests and not a live run.
+  def release_run(id)
+    cancelled(id, event: "pull_request", title: "Merge pull request #1515")
+  end
+
+  def test_the_jobs_projection_asks_for_runner_id
+    calls = []
+    gh, _posts = fake_gh(runs: { "release.yml" => [release_run(30)] }, jobs: { 30 => [real_job("job_cancelled_while_queued.json")] }, issues: [release(1)], calls: calls)
+    run_cli(gh)
+    jq = calls.find { |args| args[2].to_s.include?("runs/30/jobs") }.last
+    assert_includes jq, "runner_id"
+  end
+
+  def test_a_release_promote_cancelled_while_queued_is_replaced_through_the_projection
+    gh, posts = fake_gh(runs: { "release.yml" => [release_run(31)] }, jobs: { 31 => [real_job("job_cancelled_while_queued.json")] }, issues: [release(1)])
+    run_cli(gh)
+    assert_equal 1, posts.size, "queued: its promote never reached a runner, so the release was not replaced"
+  end
+
+  def test_a_release_promote_cancelled_after_its_runner_took_it_is_not_replaced_through_the_projection
+    gh, posts = fake_gh(runs: { "release.yml" => [release_run(32)] }, jobs: { 32 => [real_job("job_cancelled_after_start.json")] }, issues: [release(1)])
+    run_cli(gh)
+    assert_empty posts, "its runner took the promote job, so it began and is not replaced"
+  end
+
+  def test_the_real_queued_cancelled_job_carries_a_started_at_but_did_not_begin
+    job = real_job("job_cancelled_while_queued.json")
+    refute_nil job["started_at"], "the API gives it a started_at (the premise of the finding)"
+    assert_nil job["runner_id"]
+    refute ReplacedRuns::Cli.promote_began?(job)
+  end
+
+  def test_a_real_promote_job_cancelled_after_its_runner_took_it_began
+    assert ReplacedRuns::Cli.promote_began?(real_job("job_cancelled_after_start.json"))
+  end
+
+  def test_a_queued_cancelled_promote_is_reported_as_replaced
+    job = real_job("job_cancelled_while_queued.json")
+    run = merge_run(1, promote_started: ReplacedRuns::Cli.promote_began?(job))
+    assert_equal [1], ReplacedRuns.replaced([run], current_id: 99, now: NOW).map(&:id)
+  end
+
+  def test_a_skipped_promote_job_did_not_begin_even_with_a_runner
+    job = real_job("job_cancelled_after_start.json").merge("conclusion" => "skipped")
+    refute ReplacedRuns::Cli.promote_began?(job)
+  end
+
+  def test_started_job_for_the_production_workflows_is_unchanged
+    queued = real_job("job_cancelled_while_queued.json", name: "rehearse")
+    assert ReplacedRuns::Cli.started_job?(queued), "release-promote and the ramp keep the timestamp rule"
   end
 end

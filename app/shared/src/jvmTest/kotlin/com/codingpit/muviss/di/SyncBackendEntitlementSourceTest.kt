@@ -1,3 +1,5 @@
+@file:OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+
 package com.codingpit.muviss.di
 
 import com.codingpit.muviss.core.sync.NoOpSyncBackend

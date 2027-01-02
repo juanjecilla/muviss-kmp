@@ -1,3 +1,5 @@
+@file:OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+
 package com.codingpit.muviss.feature.onboarding.data
 
 import com.codingpit.muviss.core.common.AppDispatchers
@@ -27,7 +29,7 @@ class ApplySystemMotionDefaultTest {
     /** What a person's Settings toggle writes: the column, then the group's stamp (the repository's setter). */
     private suspend fun personChoosesAnimations(enabled: Boolean) {
         database.appSettingsQueries.updateAnimationsEnabled(enabled)
-        database.appSettingsQueries.markDisplayPreferencesChanged(nowEpochMs = 5_000L)
+        database.appSettingsQueries.markDisplayPreferencesChanged(nowEpochMs = 5_000L).await()
     }
 
     @Test
