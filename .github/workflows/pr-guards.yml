@@ -214,6 +214,9 @@ jobs:
       # least-privilege posture lives in the file and not in a repo setting.
       - name: Workflows declare permissions
         run: ruby scripts/ci/test/check_workflow_permissions_test.rb && ruby scripts/ci/check-workflow-permissions.rb
+      # The Dependabot approval waits for CI and PR guards to finish green for the commit (#1385).
+      - name: Dependabot approve gate (#1385)
+        run: ruby scripts/ci/test/dependabot_approve_test.rb
       # shellcheck is preinstalled on ubuntu-24.04. Every CI script and its tests are checked, so a warning
       # cannot accumulate unseen (#1308); the default severity is the one a reviewer runs locally.
       - name: Shell scripts pass shellcheck (#1308)
