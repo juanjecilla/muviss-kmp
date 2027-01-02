@@ -1,6 +1,7 @@
 package com.codingpit.muviss.widget
 
 import com.codingpit.muviss.feature.progress.api.WatchNextItem
+import com.codingpit.muviss.feature.progress.api.withSpecialsLeft
 import com.codingpit.muviss.models.EpisodeId
 
 /** How many rows fit, decided from the widget's measured height. */
@@ -43,6 +44,8 @@ data class WidgetRow(
     val undoable: EpisodeId?,
     /** "S1 · E3" for the episode just ticked, so the confirmation names what was marked. Null unless [undoable]. */
     val tickedLabel: String?,
+    /** Only aired specials are left (#842): no episode to name or tick, and the row opens the title's Detail. */
+    val specialsLeft: Boolean = false,
 )
 
 /** Everything the widget can be showing. */
@@ -98,22 +101,29 @@ enum class EmptyAction {
  * shared list no longer has a row to hang Undo on. The widget keeps that
  * title's row for itself until the marker clears: it is put back at the top,
  * labelled with the episode it marked. [WatchNextUseCase] is unchanged.
+ *
+ * A title whose only unseen aired episodes are specials stays in the list as a
+ * "specials left" row (#842), so it is shown rather than dropped.
  */
 fun watchNextWidgetUi(
-    items: List<WatchNextItem>,
+    rawItems: List<WatchNextItem>,
     size: WidgetSize,
     justTicked: EpisodeId? = null,
     justTickedTitle: String? = null,
+    showSpecialsLeft: Boolean = true,
 ): WatchNextWidgetUi {
-    val retained = retainedTickRow(items, justTicked, justTickedTitle)
+    val items = rawItems.withSpecialsLeft(showSpecialsLeft)
+    // Checked against the shared list, before the Off filter: a title the setting hides is still there, and its row
+    // is hidden on purpose. Undo must not bring it back.
+    val retained = retainedTickRow(rawItems, justTicked, justTickedTitle)
     if (items.isEmpty() && retained == null) return WatchNextWidgetUi.Empty.NOTHING_IN_PROGRESS
 
-    val shownItems = items.take(size.rows - (if (retained != null) 1 else 0))
+    val shownItems = promoteMarked(items, justTicked, size.rows - (if (retained != null) 1 else 0))
     val itemRows = shownItems.map { item -> item.toRow(justTicked) }
 
     // Every shown title unnamed AND without a loaded catalog means the catalog has not arrived. A loaded catalog
-    // with no next episode is a title whose only unseen episodes are specials; WatchNextUseCase drops that one,
-    // so it never reaches here as a row that would read as "open the app".
+    // with no next episode is either caught up or a title whose only unseen episodes are specials (#842); neither
+    // reads as "open the app", because the catalog is loaded.
     val catalogMissing = retained == null && shownItems.zip(itemRows).all { (item, row) ->
         row.episodeLabel == null && row.undoable == null && !item.catalogLoaded
     }
@@ -124,8 +134,22 @@ fun watchNextWidgetUi(
 }
 
 /**
+ * The first [limit] items, with the just-ticked title moved to the front when it would otherwise fall past the
+ * limit. A title still in the shared list carries its own Undo row, so the truncation must not be allowed to drop
+ * it (the marker outlives the tick until the widget's own Undo or the next write clears it). Order is unchanged
+ * when the marked row is already visible.
+ */
+private fun promoteMarked(items: List<WatchNextItem>, justTicked: EpisodeId?, limit: Int): List<WatchNextItem> {
+    if (justTicked == null) return items.take(limit)
+    val index = items.indexOfFirst { it.mediaId == justTicked.show }
+    if (index < 0 || index < limit) return items.take(limit)
+    return (listOf(items[index]) + items.filterIndexed { i, _ -> i != index }).take(limit)
+}
+
+/**
  * The just-ticked title's row, kept by the widget once the tick has taken it out of the shared list. Null while
- * the list still has the title (its own row carries the Undo) or when the marker has no title to show.
+ * the list still has the title (its own row carries the Undo) or when the marker has no title to show. [items] is the
+ * shared list, not the filtered one: a title hidden by the setting is still in it.
  */
 private fun retainedTickRow(items: List<WatchNextItem>, justTicked: EpisodeId?, justTickedTitle: String?): WidgetRow? {
     if (justTicked == null || justTickedTitle == null) return null
@@ -158,6 +182,7 @@ private fun WatchNextItem.toRow(justTicked: EpisodeId?): WidgetRow {
         tickable = nextEpisode?.id,
         undoable = undoable,
         tickedLabel = undoable?.let(::seasonEpisodeLabel),
+        specialsLeft = hasOnlySpecialsLeft,
     )
 }
 

@@ -4,6 +4,7 @@ import com.codingpit.muviss.models.GenreKey
 import com.codingpit.muviss.models.MediaSummary
 import com.codingpit.muviss.models.MutedGenres
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
 
 /**
  * Public contract exposed by the settings feature to other features and to
@@ -32,6 +33,22 @@ interface SettingsApi {
 
     /** Turns Device Backup on or off. Takes effect for the OS backup at its next run; nothing is copied now. */
     suspend fun setDeviceBackupEnabled(enabled: Boolean)
+
+    /**
+     * The region the first-run Taste page offers services for (#1298): the device's region when the app lists
+     * services for it, otherwise [TasteChoices.FALLBACK_REGION]. It reads the device, not the stored region, because
+     * the stored region is seeded as US and has no "not chosen yet" value, so a fresh install in Spain would be shown
+     * the US list. The default is the fallback only for fakes; the app's implementation overrides it.
+     */
+    fun deviceServiceRegion(): String = TasteChoices.FALLBACK_REGION
+
+    /**
+     * The stored watch-provider region (ISO 3166-1 alpha-2), the one service filters are asked in; emits again on every
+     * change, and only on a change. A surface that keeps services results (Discover's "On my services", #1136) reads
+     * it to drop titles from the previous region and to ask in this one. Defaulted to [TasteChoices.FALLBACK_REGION]
+     * for fakes; the app's implementation overrides it.
+     */
+    fun observeWatchRegion(): Flow<String> = flowOf(TasteChoices.FALLBACK_REGION)
 
     /**
      * What suggestion surfaces (triage deck, Discover, For you, More like this, and search when opted in)

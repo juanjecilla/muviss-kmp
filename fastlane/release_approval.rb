@@ -1,8 +1,10 @@
 # The approval rule for a release PR into main (#1521, ADR 0030). A release PR may
-# be approved by the approver App only when every commit on it is one of two things:
+# be approved by the approver App only when every commit on it is one of three things:
 #
 #   - a fix that was merged into the release branch through an approved PR (the
 #     commit is that PR's squash or merge commit, and the PR's base is the branch);
+#   - a commit a release branch was cut from develop with: it is on develop, and an approved PR merged it there
+#     (#1990). Never on a hotfix branch, which is cut from main;
 #   - a bot commit of the release train: authored by the release App or
 #     github-actions, touching only release notes and the changelog, and nothing else.
 #
@@ -34,6 +36,7 @@
 require "json"
 # Set is autoloaded only from Ruby 3.2; the Gemfile allows 3.1, where to_set is a NoMethodError (a crash, not a verdict).
 require "set"
+require_relative "release_merge"
 
 module ReleaseApproval
   # Commit authors the train makes. The release App's bot login is <slug>[bot].
@@ -46,6 +49,8 @@ module ReleaseApproval
     v = Regexp.escape(version)
     [
       %r{\Afastlane/release-notes/v#{v}/[^/]+\.txt\z},
+      # The hashes release-notes.sh keeps of what it wrote, in the same commit as the notes (#1991).
+      %r{\Afastlane/release-notes/v#{v}/\.generated\z},
       %r{\Adocs/changelog/#{v}\.md\z},
       %r{\ACHANGELOG\.md\z},
     ]
@@ -56,10 +61,12 @@ module ReleaseApproval
   # allowed set is seen).
   # complete: false when GitHub's commit file listing reached its cap (COMMIT_FILES_CAP), so the list cannot be known
   # to be whole. Such a commit is refused whatever it changes: a file past the cap is never seen.
-  Commit = Struct.new(:sha, :author, :files, :prs, :complete, keyword_init: true)
+  # on_develop is a lambda that answers whether this commit is on develop, or nil (then it is not). It is called only for a
+  # commit with a PR merged into develop, and its read may fail (fix_prs).
+  Commit = Struct.new(:sha, :author, :files, :prs, :complete, :on_develop, keyword_init: true)
   COMMIT_FILES_CAP = 3000
   # app_forward is a lambda that answers the App's forward exception for this PR, or nil. It is called only when the PR is
-  # merged into the branch being judged and is not approved on its own, and its read may fail (see merged_fix?).
+  # merged into the branch being judged (or into develop, fix_prs) and is not approved on its own, and its read may fail (see merged_fix?).
   PullRequest = Struct.new(:number, :base_ref, :merged, :approved, :app_forward, keyword_init: true)
 
   # A check run this workflow starts itself is not waited for: the judgement is what it is deciding.
@@ -102,13 +109,17 @@ module ReleaseApproval
   #                                       -> the commit range (complete)
   #                                       -> each commit, judged on its own (judge_all: a refused commit is reported even
   #                                          when another commit cannot be read): its files (the listing is complete), its
-  #                                          associated PRs (association_refusal), the reviews of those merged into the
+  #                                          associated PRs (association_refusal), for a commit with a PR merged into develop whether it
+  #                                          is on develop (read once for the range, #1990), the reviews of those merged into the
   #                                          branch (an approval, or the App's forward exception, which judges that
   #                                          forward in this same order), then the other PRs' reviews (still read for a
   #                                          commit nothing refused, round 12)
   #                                       -> the head's checks
   #   back-merge (Cli#back_merge_reasons) the PR object (back_merge_shape, the conflict included)
   #                                       -> the pinned comparison (back_merge_policy) -> the head's checks
+  #                                       -> a pending mergeability, last
+  #   sync (Cli#sync_reasons)             the PR object (sync_shape, the conflict included)
+  #                                       -> the recomputation from git (sync_verdict) -> the head's checks
   #                                       -> a pending mergeability, last
   #   forward (Cli#forward_judgement)     the PR object (forward_shape, the conflict included)
   #                                       -> the pinned comparison (forward_eligibility)
@@ -126,7 +137,7 @@ module ReleaseApproval
   # into :stale when the base moved. The empty-forward notice is posted after that read, only when it reports the PR open and
   # not a draft (a closed or draft PR gets none, the refusal is unchanged), and a failed post exits 2:
   # an empty forward is never approvable, so no approval of the App matches its head and base, and the clean cleanup has
-  # nothing of it to keep. The pure rules (refusals, back_merge_refusals, forward_refusals) run the same stages on facts
+  # nothing of it to keep. The pure rules (refusals, back_merge_refusals, sync_refusals, forward_refusals) run the same stages on facts
   # already in hand.
 
   # Runs the stages in order and returns the first refusal; [] when none refuses. A stage is a lambda returning a list of
@@ -187,7 +198,7 @@ module ReleaseApproval
     return nil if merged_fix?(commit, branch)
     return bot_refusal(commit, branch) if bot?(commit.author, release_app_slug)
 
-    "the fix PR into #{branch} has no approval"
+    "the fix PR into #{fix_prs(commit.prs, branch).first&.base_ref || branch} has no approval"
   end
 
   # A commit's first stage: its file listing. An incomplete one refuses the commit before its PRs are read.
@@ -207,10 +218,28 @@ module ReleaseApproval
   # nil when one did merge into the branch (its reviews decide), or for a notes-only bot commit.
   def association_refusal(commit, branch:, release_app_slug:)
     return nil if notes_commit?(commit, branch, release_app_slug)
-    return nil if commit.prs.any? { |pr| pr.base_ref == branch && pr.merged }
+    fixes = fix_prs(commit.prs, branch)
+    return nil if fixes.any? { |pr| pr.base_ref == branch }
+    if fixes.any?
+      return commit.on_develop&.call ? nil : "the PR for this commit merged into develop, but the commit is not on develop"
+    end
     return bot_refusal(commit, branch) if bot?(commit.author, release_app_slug)
 
     commit.prs.empty? ? "no merged PR into #{branch} for this commit" : "the PR for this commit did not merge into #{branch}"
+  end
+
+  # The PRs that can make a commit a fix: those merged into the branch. With none, on a release branch, those merged into
+  # develop, which count when the commit is on develop (owner decision of 2026-12-26, #1990). A release branch is cut from
+  # develop, so it carries the commits develop had by then. Each was reviewed there, and counts like a fix merged into the
+  # branch when it is on develop itself (Commit#on_develop) and its PR was approved. That covers a squash, and both commits of
+  # a forward, which forward-auto.yml merges with a merge commit; a commit that was squashed away is not on develop. A hotfix
+  # branch is cut from main, so develop's commits are not its own.
+  def fix_prs(prs, branch)
+    merged = prs.select(&:merged)
+    into_branch = merged.select { |pr| pr.base_ref == branch }
+    return into_branch if into_branch.any? || !branch.start_with?("release/")
+
+    merged.select { |pr| pr.base_ref == "develop" }
   end
 
   def bot?(author, release_app_slug)
@@ -231,21 +260,18 @@ module ReleaseApproval
     "bot commit changes #{other.first}, which is not release notes"
   end
 
-  # Whether an associated PR is an approved fix into the branch. Each associated PR is answered on its own: an App forward
+  # Whether an associated PR is an approved fix into the branch, or into develop before the branch took it.
+  # Each associated PR is answered on its own: an App forward
   # reads its original, compare and diff, and such a read can fail. A failed read never decides the commit by itself. Every
-  # merged PR into the branch is tried, in order, and the first that qualifies ends it, so the verdict does not depend on
+  # such PR is tried, in order, and the first that qualifies ends it, so the verdict does not depend on
   # which association the API listed first (review on #1558, round 10). The read's error is raised only when nothing
   # qualifies, so the judgement fails closed rather than refusing on a read it could not make.
   def merged_fix?(commit, branch)
     unreadable = nil
-    commit.prs.each do |pr|
-      next unless pr.base_ref == branch && pr.merged
-      return true if pr.approved
-
-      next unless pr.app_forward
-
+    fix_prs(commit.prs, branch).each do |pr|
       begin
-        return true if pr.app_forward.call
+        next if pr.base_ref != branch && !commit.on_develop&.call
+        return true if pr.approved || pr.app_forward&.call
       rescue StandardError => e
         unreadable ||= e
       end
@@ -355,6 +381,7 @@ module ReleaseApproval
   # neither reads the PR's live file listing, which a push can move between two reads.
 
   BACK_MERGE_HEAD = %r{\Aback-merge/v(\d+\.\d+\.\d+)\z}
+  SYNC_HEAD = %r{\Async/main-into-release-(\d+\.\d+\.\d+)\z}
   FORWARD_HEAD = %r{\Aforward/pr-(\d+)-to-(.+)\z}
 
   # The release App's bot login, or nil when the repository has no slug configured (then nothing is the App's).
@@ -498,6 +525,42 @@ module ReleaseApproval
     allowed = notes_paths(version)
     other = pr[:files].reject { |path| allowed.any? { |re| re.match?(path) } }
     other.empty? ? [] : ["the back-merge changes #{other.first}, which is not release notes for #{version}"]
+  end
+
+  # Sync PRs (#c): head sync/main-into-release-X, into release/X, opened by the nightly check through the release App.
+  # Approvable only when it is not a draft, its checks are green, and the merge recomputes exactly from its two
+  # parents: the first is the release head the PR is based on (a release that has moved since is refused, and the
+  # nightly opens a new PR), the second is an ancestor of main. `verify` is the recomputation (ReleaseMerge's
+  # verify_sync, through the Cli); it returns nil when the merge is the one the parents give, else the reason.
+  #
+  # The stages in the read order ("The read order"): the PR object (sync_shape, a conflict included), the recomputation,
+  # the head's checks, and a pending mergeability last. A pending mergeability is no refusal (PENDING_MERGEABILITY), and
+  # Cli#check approves it once its final read says the PR merges cleanly, so it is never returned before the
+  # recomputation and the checks have both had their say.
+  def sync_refusals(pr:, sha:, base_sha:, checks:, release_app_slug: nil, verify:)
+    first_refusal(
+      -> { sync_shape(pr, release_app_slug: release_app_slug) },
+      -> { verdict_refusals(verify.call(sha, base_sha)) },
+      -> { green_refusals(checks) },
+      -> { pending_refusals(pr) }
+    )
+  end
+
+  # What the PR object alone decides for a sync PR: its branch, its base, its author, a draft and a known conflict.
+  def sync_shape(pr, release_app_slug: nil)
+    match = SYNC_HEAD.match(pr[:head_ref].to_s)
+    return ["not a sync branch (#{pr[:head_ref]})"] unless match
+    return ["not into release/#{match[1]} (#{pr[:base_ref]})"] unless pr[:base_ref] == "release/#{match[1]}"
+    return ["not opened by the release App"] unless app_author?(pr[:author], release_app_slug)
+    return ["the PR conflicts with its base"] if pr[:mergeable] == false
+
+    # Last, as in the back-merge and forward shapes: a draft is the verdict only when nothing above refuses the PR (DRAFT),
+    # and Cli#check turns it into :draft (exit 7), no refusal (review on #1558, round 32).
+    pr[:draft] ? [DRAFT] : []
+  end
+
+  def verdict_refusals(reason)
+    reason ? [reason] : []
   end
 
   # Forward PRs: head forward/pr-N-to-TARGET, into develop or release/X.Y.Z, opened by the release App. Approvable when
@@ -767,6 +830,7 @@ module ReleaseApproval
       slug = ENV["RELEASE_APP_SLUG"]
       reasons = case pr.dig("head", "ref")
                 when ReleaseApproval::BACK_MERGE_HEAD then back_merge_reasons(number, pr, slug, expected_sha)
+                when ReleaseApproval::SYNC_HEAD then sync_reasons(number, pr, slug, expected_sha)
                 when ReleaseApproval::FORWARD_HEAD then forward_judgement(number, pr, slug, expected_sha)
                 else release_reasons(number, pr, slug, expected_sha)
                 end
@@ -1015,7 +1079,7 @@ module ReleaseApproval
         lambda {
           next ["the PR: the PR has no commits"] if listed.empty?
 
-          ReleaseApproval.judge_all(listed) { |raw| commit_judgement(raw, branch, slug) }
+          ReleaseApproval.judge_all(listed) { |raw| commit_judgement(raw, branch, slug, sha) }
                          .map { |r| "#{r[:sha][0, 12]}: #{r[:reason]}" }
         },
         -> { ReleaseApproval.green_refusals(head_checks(sha)) }
@@ -1036,6 +1100,38 @@ module ReleaseApproval
         -> { ReleaseApproval.pending_refusals(facts) }
       )
     end
+
+    # The sync rule judges the PR's own facts (its shape) and recomputes the merge from git, so no comparison is read for
+    # it. pr_facts also takes the head sha: the two-argument call raised on every sync PR, which only a test through the
+    # Cli shows.
+    # The stages in the read order (ReleaseApproval, "The read order"), as sync_refusals runs them: the head's checks are
+    # read only once the recomputation accepted the merge.
+    def sync_reasons(number, pr, slug, sha)
+      own = nil
+      ReleaseApproval.first_refusal(
+        lambda {
+          own = pr_own_facts(number, pr)
+          ReleaseApproval.sync_shape(own, release_app_slug: slug)
+        },
+        -> { ReleaseApproval.verdict_refusals(sync_verdict(sha, pr.dig("base", "sha"))) },
+        -> { ReleaseApproval.green_refusals(head_checks(sha)) },
+        -> { ReleaseApproval.pending_refusals(own) }
+      )
+    end
+
+    # The recomputation, read from origin: the merge's parents must be the PR's base and a commit on main, and the
+    # merge must be the one verify_sync builds from them. Nothing in the merge commit itself is trusted.
+    def sync_verdict(commit, base)
+      git = ReleaseMerge::Repo.new
+      git.fetch_objects(commit, base, "+refs/heads/main:refs/remotes/origin/main")
+      parents = git.parents_of(commit)
+      return "the merge has #{parents.size} parents, not two" unless parents.size == 2
+      return "the first parent is not the release head this PR is based on" unless parents[0] == base
+      return "the second parent is not on main" unless git.ancestor?(parents[1], "origin/main")
+
+      git.verify_sync(commit, release: base, main: parents[1])
+    end
+
 
     # The forward rule on the head sha, with no side effect (check posts the empty-forward notice). The stages in the read
     # order (ReleaseApproval, "The read order"): each refusal the facts read so far decide comes before the next read. An
@@ -1189,12 +1285,14 @@ module ReleaseApproval
     # One commit of a release PR, judged in its stages (the read order): its files, its associated PRs, the reviews of those
     # merged into the branch. Returns [sha, refusal or nil]; a read that fails raises, and judge_all keeps another commit's
     # refusal over it.
-    def commit_judgement(raw, branch, slug)
+    # head is the judged head, which what is not on develop is read against.
+    def commit_judgement(raw, branch, slug, head)
       sha = raw.fetch("sha")
-      commit = Commit.new(sha: sha, author: raw.dig("author", "login").to_s, prs: [])
-      # Every page of the file listing, followed to its end. The commit object itself carries only its first 300
-      # files, so a bot commit read from it could hide a code file on a later page.
-      entries = api("repos/#{@repo}/commits/#{sha}/files?per_page=100", list: true)
+      commit = Commit.new(sha: sha, author: raw.dig("author", "login").to_s, prs: [], on_develop: -> { on_develop?(sha, head) })
+      # The commit object, every page of it followed to its end: each page carries its own part of the file list, so a bot
+      # commit read from one page could hide a code file on a later one. A page without the list raises (unjudged).
+      pages = api("repos/#{@repo}/commits/#{sha}?per_page=100", list: true)
+      entries = pages.flat_map { |page| page.fetch("files") }
       # A rename lists its new path as filename and its old path as previous_filename: both count.
       commit.files = entries.flat_map { |f| [f["filename"], f["previous_filename"]].compact }
       commit.complete = entries.size < COMMIT_FILES_CAP
@@ -1206,12 +1304,13 @@ module ReleaseApproval
       association = ReleaseApproval.association_refusal(commit, branch: branch, release_app_slug: slug)
       return [sha, association] if association
 
-      into_branch = ->(p) { p.dig("base", "ref") == branch && !p["merged_at"].nil? }
-      commit.prs = pulls.map { |p| into_branch.call(p) ? pull_request_facts(p) : pull_request_shell(p) }
+      fixes = ReleaseApproval.fix_prs(commit.prs, branch).map(&:number)
+      counts = ->(p) { fixes.include?(p["number"]) }
+      commit.prs = pulls.map { |p| counts.call(p) ? pull_request_facts(p) : pull_request_shell(p) }
       reason = ReleaseApproval.refusal_for(commit, branch: branch, release_app_slug: slug)
       # A commit nothing refused still has every associated PR's reviews read, so a failed read fails it closed (review on
       # #1558, round 12). They are read last: no other PR's review can change the verdict of this one.
-      pulls.reject(&into_branch).each { |p| api("repos/#{@repo}/pulls/#{p.fetch('number')}/reviews", list: true) } unless reason
+      pulls.reject(&counts).each { |p| api("repos/#{@repo}/pulls/#{p.fetch('number')}/reviews", list: true) } unless reason
       [sha, reason]
     end
 
@@ -1219,6 +1318,29 @@ module ReleaseApproval
     def pull_request_shell(pr)
       PullRequest.new(number: pr["number"], base_ref: pr.dig("base", "ref"), merged: !pr["merged_at"].nil?, approved: false,
                       app_forward: nil)
+    end
+
+    # Whether sha, a commit of the range that ends at head, is on develop (#1990). One comparison answers for the whole range:
+    # the commits head has and develop's tip does not, both named by SHA. A commit of the range that is not among them is an
+    # ancestor of that tip. A listing that is not whole cannot say so and raises. A failure is kept as well, so one broken read
+    # is not made again for each of a hundred commits.
+    def on_develop?(sha, head)
+      @not_on_develop ||= {}
+      missing = @not_on_develop[head] ||= begin
+        tip = api("repos/#{@repo}/git/ref/heads/develop").dig("object", "sha").to_s
+        raise "the tip of develop could not be read" unless tip.match?(/\A\h{40}\z/)
+
+        beyond = api("repos/#{@repo}/compare/#{tip}...#{head}")
+        listed = beyond.fetch("commits").map { |commit| commit.fetch("sha") }
+        raise "the comparison with develop lists #{listed.size} of #{beyond['total_commits'].inspect} commits" unless listed.size == beyond["total_commits"]
+
+        listed.to_set
+      rescue StandardError => e
+        e
+      end
+      raise missing if missing.is_a?(StandardError)
+
+      !missing.include?(sha)
     end
 
     def pull_request_facts(pr)
@@ -1239,11 +1361,11 @@ module ReleaseApproval
                       app_forward: -> { app_forward_approved?(pr, reviews) })
     end
 
-    # The narrow exception for a forward's own approval (#1558 round 3). A forward into release/* is approved by the
+    # The narrow exception for a forward's own approval (#1558 round 3). A forward into release/* or develop is approved by the
     # approver App, not by the owner or CodeRabbit, and the release rule must count that approval, or the release PR's
     # forward commits are refused and a person must judge a change the rules already passed. Nothing else is trusted:
-    #   - the PR is the release App's forward/pr-N-to-release-X into release/X, and N's original stands as the
-    #     owner's or CodeRabbit's fix (judged again below);
+    #   - the PR is the release App's forward/pr-N-to-release-X into release/X (or -to-develop into develop, #1990), and N's
+    #     original stands as the owner's or CodeRabbit's fix (judged again below);
     #   - the approver's own last decisive review, by its exact login as a Bot, is an APPROVED one on the PR's head
     #     (a dismissal or a changes request after it voids it, and another bot's approval never counts);
     #   - the forward is judged again now against that head, with the forward rule: the review text is never the evidence.
@@ -1252,7 +1374,7 @@ module ReleaseApproval
       approver = ENV["APPROVER_LOGIN"].to_s
       slug = ENV["RELEASE_APP_SLUG"]
       return false if approver.empty? || slug.to_s.empty?
-      return false unless pr.dig("base", "ref").to_s.start_with?("release/")
+      return false unless ReleaseApproval.forward_target?(pr.dig("base", "ref"))
       return false unless ReleaseApproval.app_forward_pr?(head_ref: pr.dig("head", "ref"), head_repo: pr.dig("head", "repo", "full_name"),
                                                           author: pr.dig("user", "login"), repo: @repo, release_app_slug: slug)
 

@@ -21,6 +21,7 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.boolean
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.longOrNull
@@ -52,13 +53,22 @@ import java.util.Base64
  *   present in some objects and absent in others is written as `NULL` for the
  *   ones missing it; a key absent from *every* object is not in the statement
  *   at all, so the stored column is left as it was. That second half is how a
- *   client that omits nulls can never clear a column.
+ *   client that omits nulls can never clear a column. Without that `Prefer` a
+ *   POST is a plain insert, and a row that already exists is `409` / `23505`.
+ * - **A filtered `PATCH`** (`?server_seq=eq.N`, any filter [select] takes),
+ *   answered as `Prefer: return=representation` is: the updated rows, `[]`
+ *   when the filter matched none. It runs the same update trigger. It is how
+ *   the Display Preferences group is written only over the copy it was
+ *   merged with (ADR 0036, #801). Under the paid gate it matches nothing, as
+ *   RLS's `using` makes it, so an unentitled `PATCH` is `200 []`.
  * - **The last-write-wins trigger** (`discard_stale_write()` in
  *   `supabase/migrations`): an update whose `updated_at_epoch_ms` is strictly
  *   older than the stored row's is discarded and the old row — including its
  *   `server_seq` — is kept, and the response is still 2xx.
  * - **The future-timestamp clamp**: an incoming `updated_at_epoch_ms` is
- *   capped at server-now plus [clampSlackMs] before the comparison.
+ *   capped at server-now plus [clampSlackMs] before the comparison. An
+ *   `episode_play` removal time is capped apart, at that ceiling or five
+ *   minutes past the viewing, whichever is later (#1709).
  * - **`server_seq`**, stamped from one sequence shared by every table. Both
  *   the insert trigger and the update trigger draw from it, so an upsert that
  *   lands on an existing row consumes *two* values — sequence gaps are normal
@@ -112,6 +122,12 @@ class FakeSupabaseServer(
     var clampFutureTimestamps: Boolean = true,
 ) {
 
+    /**
+     * Tables the project does not have yet, as on a project whose migrations stop before theirs: every request to
+     * one is PostgREST's `404` / `PGRST205`, as for a name it never had. Rows already stored stay, unreachable.
+     */
+    @Volatile var missingTables: Set<String> = emptySet()
+
     /** One HTTP request as the server received it. */
     class Request(
         val method: String,
@@ -123,12 +139,17 @@ class FakeSupabaseServer(
         /** The table a `/rest/v1/<table>` request addressed, or null for anything else. */
         val table: String? get() = path.removePrefix("/rest/v1/").takeIf { path.startsWith("/rest/v1/") }
 
-        val isUpsert: Boolean get() = method == "POST" && table != null
+        /** A write to a table: an upsert or insert (POST), or a conditional update (PATCH). */
+        val isUpsert: Boolean get() = (method == "POST" || method == "PATCH") && table != null
         val isSelect: Boolean get() = method == "GET" && table != null
 
-        /** The rows of an upsert body, parsed. Empty for a request that carried none. */
+        /** The rows of a write's body, parsed: an upsert's array, or a PATCH's one object. Empty for a request that carried none. */
         val rows: List<JsonObject>
-            get() = if (body.isBlank()) emptyList() else (Json.parseToJsonElement(body) as JsonArray).map { it as JsonObject }
+            get() = when (val parsed = if (body.isBlank()) null else Json.parseToJsonElement(body)) {
+                null -> emptyList()
+                is JsonObject -> listOf(parsed)
+                else -> (parsed as JsonArray).map { it as JsonObject }
+            }
     }
 
     private class Fault(val matches: (Request) -> Boolean, val status: Int?, val body: String, var remaining: Int)
@@ -255,6 +276,16 @@ class FakeSupabaseServer(
     fun seed(table: String, userId: String, row: JsonObject) {
         val result = synchronized(lock) { upsert(schemaOf(table), userId, listOf(row), merge = true) }
         check(result == null) { "seed rejected: $result" }
+    }
+
+    /**
+     * Replaces a single-row table's stored row as the pre-#813 last-write-wins trigger did: the new row wins whatever
+     * its stamp, where [seed] would keep the earlier choice. For a table with no key columns, such as
+     * `muted_genre_choice`, the account's row is the only one.
+     */
+    fun replaceAsLegacyWrite(table: String, userId: String, row: JsonObject) {
+        synchronized(lock) { store(table).remove("$userId|") }
+        seed(table, userId, row)
     }
 
     /** The highest `server_seq` handed out so far. */
@@ -406,7 +437,7 @@ class FakeSupabaseServer(
 
     private fun MockRequestHandleScope.rest(request: Request): HttpResponseData {
         val table = request.table!!
-        if (table != ENTITLEMENT && table !in SCHEMAS) return json(pgError("PGRST205", "Could not find the table 'public.$table'"), HttpStatusCode.NotFound)
+        if (table != ENTITLEMENT && (table !in SCHEMAS || table in missingTables)) return json(pgError("PGRST205", "Could not find the table 'public.$table'"), HttpStatusCode.NotFound)
         if (request.headers.keys.none { it.equals("apikey", ignoreCase = true) }) {
             return json(pgError("PGRST301", "No API key found in request"), HttpStatusCode.Unauthorized)
         }
@@ -419,7 +450,7 @@ class FakeSupabaseServer(
         // is an RLS refusal and a read matches no rows — a silent `200 []`.
         if (!grantsSync(bearer)) {
             return when (request.method) {
-                "GET" -> json("[]")
+                "GET", "PATCH" -> json("[]")
                 else -> json(pgError("42501", "new row violates row-level security policy for table \"$table\""), HttpStatusCode.Forbidden)
             }
         }
@@ -431,8 +462,17 @@ class FakeSupabaseServer(
                 val merge = request.headers.entries.any { it.key.equals("Prefer", ignoreCase = true) && "resolution=merge-duplicates" in it.value }
                 val rows = runCatching { request.rows }.getOrElse { return json(pgError("PGRST102", "Empty or invalid json"), HttpStatusCode.BadRequest) }
                 val failure = upsert(schema, userId, rows, merge)
-                if (failure == null) respond("", HttpStatusCode.NoContent) else json(failure, HttpStatusCode.BadRequest)
+                when {
+                    failure == null -> respond("", HttpStatusCode.NoContent)
+
+                    // PostgREST answers a unique violation with 409, every other failure here with 400.
+                    "\"23505\"" in failure -> json(failure, HttpStatusCode.Conflict)
+
+                    else -> json(failure, HttpStatusCode.BadRequest)
+                }
             }
+
+            "PATCH" -> patch(schema, userId, request)
 
             "GET" -> json(select(schema, userId, request.query).toString())
 
@@ -475,6 +515,7 @@ class FakeSupabaseServer(
             val existing = stored[storeKey]
             if (existing == null) {
                 schema.notNullViolation(proposed)?.let { return pgError("23502", it) }
+                if (schema.name == EPISODE_PLAY) keepMarkedPlayLive(proposed)
                 overlay[storeKey] = proposed
             } else {
                 if (!merge) return pgError("23505", "duplicate key value violates unique constraint \"${schema.name}_pkey\"")
@@ -482,14 +523,9 @@ class FakeSupabaseServer(
                 val candidate = existing.toMutableMap()
                 for (name in union) if (name !in schema.key) candidate[name] = proposed.getValue(name)
                 schema.notNullViolation(candidate)?.let { return pgError("23502", it) }
-                // BEFORE UPDATE trigger: clamp, then discard a strictly older write, keeping the old row and its seq.
-                clamp(candidate)
-                if (candidate.updatedAt() < existing.updatedAt()) {
-                    overlay[storeKey] = existing
-                    continue
-                }
-                candidate[SERVER_SEQ] = JsonPrimitive(seq++)
-                overlay[storeKey] = candidate
+                val (kept, next) = updateTrigger(schema, existing, candidate, seq)
+                overlay[storeKey] = kept
+                seq = next
             }
         }
         nextSeq = seq
@@ -497,10 +533,176 @@ class FakeSupabaseServer(
         return null
     }
 
+    /**
+     * BEFORE UPDATE triggers, for an upsert's conflict and a PATCH alike: `collection_entry_genre_ids_keep` first (by
+     * name), so an empty `genre_ids` never replaces a stored one; then clamp, then discard a strictly older write,
+     * keeping the old row and its seq. The Muted Genres marker keeps the earliest choice instead, as
+     * `discard_later_choice()` does (#813).
+     */
+    private fun updateTrigger(
+        schema: TableSchema,
+        existing: MutableMap<String, JsonElement>,
+        candidate: MutableMap<String, JsonElement>,
+        seq: Long,
+    ): Pair<MutableMap<String, JsonElement>, Long> {
+        val storedIds = existing[GENRE_IDS]
+        if (schema.name == COLLECTION_ENTRY && candidate[GENRE_IDS] == JsonPrimitive("") && storedIds != null) candidate[GENRE_IDS] = storedIds
+        clamp(candidate)
+        return when (schema.name) {
+            EPISODE_PLAY -> episodePlayUpdate(existing, candidate, seq)
+            MUTED_GENRE_CHOICE -> if (laterChoice(candidate, existing)) existing to seq else keepChoice(candidate, seq)
+            else -> discardStaleWrite(existing, candidate, seq)
+        }
+    }
+
+    /**
+     * `PATCH /rest/v1/<table>?<filters>` with `Prefer: return=representation`: `UPDATE ... SET <body's columns>
+     * WHERE <filters>`, over this user's rows only. Answers the rows as the update left them, `[]` when the
+     * filters matched none. Only the update trigger fires, so each updated row draws one `server_seq`.
+     */
+    private fun MockRequestHandleScope.patch(schema: TableSchema, userId: String, request: Request): HttpResponseData {
+        val body = runCatching { request.rows.single() }.getOrElse { return json(pgError("PGRST102", "Empty or invalid json"), HttpStatusCode.BadRequest) }
+        body.keys.firstOrNull { it !in schema.columns }?.let { return json(pgError("PGRST204", "Could not find the '$it' column of '${schema.name}' in the schema cache"), HttpStatusCode.BadRequest) }
+        for ((name, value) in body) schema.columns.getValue(name).typeError(value)?.let { return json(pgError("22P02", "column \"$name\": $it"), HttpStatusCode.BadRequest) }
+        val stored = store(schema.name)
+        val matched = stored.filter { (key, row) ->
+            key.startsWith("$userId|") && request.query.all { (name, expression) -> name in RESERVED_PARAMETERS || matches(row[name] ?: JsonNull, expression) }
+        }
+        val updated = mutableMapOf<String, MutableMap<String, JsonElement>>()
+        var seq = nextSeq
+        for ((key, existing) in matched) {
+            val candidate = existing.toMutableMap()
+            for ((name, value) in body) if (name !in schema.key) candidate[name] = value
+            schema.notNullViolation(candidate)?.let { return json(pgError("23502", it), HttpStatusCode.BadRequest) }
+            val (kept, next) = updateTrigger(schema, existing, candidate, seq)
+            updated[key] = kept
+            seq = next
+        }
+        nextSeq = seq
+        stored.putAll(updated)
+        return json(JsonArray(updated.values.map { JsonObject(it) }).toString())
+    }
+
+    /** `discard_stale_write()`, after the clamp: a strictly older write leaves the old row and its seq. */
+    private fun discardStaleWrite(
+        existing: MutableMap<String, JsonElement>,
+        candidate: MutableMap<String, JsonElement>,
+        seq: Long,
+    ): Pair<MutableMap<String, JsonElement>, Long> {
+        if (candidate.updatedAt() < existing.updatedAt()) return existing to seq
+        candidate[SERVER_SEQ] = JsonPrimitive(seq)
+        return candidate to seq + 1
+    }
+
+    /**
+     * `discard_stale_episode_play_write()` (20261222000000, #1680, #1709), after the clamp: what an update leaves stored,
+     * and the next free seq. The mark is only ever set, even by a stale write; the merge never deletes a marked viewing,
+     * and a marked write puts back one it deleted; the merge never overrides a removal by the person.
+     */
+    private fun episodePlayUpdate(
+        existing: MutableMap<String, JsonElement>,
+        candidate: MutableMap<String, JsonElement>,
+        seq: Long,
+    ): Pair<MutableMap<String, JsonElement>, Long> {
+        val newMark = candidate.flag(REWATCH)
+        // A removal by the person, or an inferred one no write involved has marked: the merge does not override either.
+        val oldFinalTombstone = existing.flag(DELETED) &&
+            (!existing.flag(MERGED) || (existing.removedAt() != null && !existing.flag(REWATCH) && !newMark))
+        if (candidate.updatedAt() < existing.updatedAt()) return episodePlayStaleWrite(existing, candidate, seq)
+        if (oldFinalTombstone && candidate.flag(MERGED)) {
+            val kept = existing.toMutableMap()
+            kept[REWATCH] = JsonPrimitive(existing.flag(REWATCH) || newMark)
+            kept[SERVER_SEQ] = JsonPrimitive(seq)
+            return kept to seq + 1
+        }
+        candidate[REWATCH] = JsonPrimitive(existing.flag(REWATCH) || newMark)
+        keepMarkedPlayLive(candidate)
+        candidate[SERVER_SEQ] = JsonPrimitive(seq)
+        return candidate to seq + 1
+    }
+
+    /** [episodePlayUpdate]'s stale branch: the stored row, changed only where the person or the mark outranks the merge. */
+    private fun episodePlayStaleWrite(
+        existing: MutableMap<String, JsonElement>,
+        candidate: MutableMap<String, JsonElement>,
+        seq: Long,
+    ): Pair<MutableMap<String, JsonElement>, Long> {
+        val oldMergeTombstone = existing.flag(DELETED) && existing.flag(MERGED)
+        val newMark = candidate.flag(REWATCH)
+        // The person's removal, or an inferred one (#1709): either outranks a write the merge made, whatever its stamp.
+        val personRemoval = candidate.flag(DELETED) &&
+            (!candidate.flag(MERGED) || (candidate.removedAt() != null && !newMark && !existing.flag(REWATCH)))
+        val kept = existing.toMutableMap()
+        when {
+            existing.flag(MERGED) && personRemoval -> {
+                kept[DELETED] = JsonPrimitive(true)
+                kept[MERGED] = JsonPrimitive(candidate.flag(MERGED))
+                kept[REWATCH] = JsonPrimitive(existing.flag(REWATCH) || newMark)
+                kept[REMOVED_AT] = JsonPrimitive(candidate.removedAt() ?: candidate.updatedAt())
+            }
+
+            newMark && (!existing.flag(REWATCH) || oldMergeTombstone) -> {
+                kept[REWATCH] = JsonPrimitive(true)
+                if (oldMergeTombstone) {
+                    kept[DELETED] = JsonPrimitive(false)
+                    kept[MERGED] = JsonPrimitive(candidate.flag(MERGED) && !candidate.flag(DELETED))
+                    kept[REMOVED_AT] = JsonNull
+                }
+            }
+
+            else -> return existing to seq
+        }
+        kept[SERVER_SEQ] = JsonPrimitive(seq)
+        return kept to seq + 1
+    }
+
+    /** The merge never deletes a marked viewing: its tombstone on one leaves the row live (#1709). A live row carries no removal time. */
+    private fun keepMarkedPlayLive(row: MutableMap<String, JsonElement>) {
+        if (row.flag(DELETED) && row.flag(MERGED) && row.flag(REWATCH)) {
+            row[DELETED] = JsonPrimitive(false)
+            row[MERGED] = JsonPrimitive(false)
+        }
+        if (!row.flag(DELETED)) row[REMOVED_AT] = JsonNull
+    }
+
+    private fun Map<String, JsonElement>.removedAt(): Long? = (get(REMOVED_AT) as? JsonPrimitive)?.longOrNull
+
+    private fun Map<String, JsonElement>.flag(name: String): Boolean = (get(name) as? JsonPrimitive)?.booleanOrNull == true
+
+    private fun keepChoice(candidate: MutableMap<String, JsonElement>, seq: Long): Pair<MutableMap<String, JsonElement>, Long> {
+        candidate[SERVER_SEQ] = JsonPrimitive(seq)
+        return candidate to seq + 1
+    }
+
+    /** `discard_later_choice()` (#813): true when [candidate] is the later marker, so the stored one stays. */
+    private fun laterChoice(candidate: Map<String, JsonElement>, existing: Map<String, JsonElement>): Boolean {
+        val stamp = candidate.updatedAt()
+        val storedStamp = existing.updatedAt()
+        // Zero-ness first: a legacy conversion (stamp 0, undated) is later than every dated stamp (ADR 0036, #813).
+        if ((stamp == 0L) != (storedStamp == 0L)) return stamp == 0L
+        if (stamp != storedStamp) return stamp > storedStamp
+        val defaults = (candidate.getValue(DEFAULTS_AT_CHOICE) as JsonPrimitive).content.encodeToByteArray()
+        val stored = (existing.getValue(DEFAULTS_AT_CHOICE) as JsonPrimitive).content.encodeToByteArray()
+        for (i in 0 until minOf(defaults.size, stored.size)) {
+            val diff = (defaults[i].toInt() and 0xFF) - (stored[i].toInt() and 0xFF)
+            if (diff != 0) return diff > 0
+        }
+        return defaults.size > stored.size
+    }
+
     private fun clamp(row: MutableMap<String, JsonElement>) {
+        // episode_play (#1709 r8): a removal by the person that names no removal time takes its stamp as that time
+        // before the clamp can lower the stamp; a merge tombstone keeps none.
+        val personRemoval = row.flag(DELETED) && !row.flag(MERGED)
+        if (REMOVED_AT in row && personRemoval && row.removedAt() == null) row[REMOVED_AT] = JsonPrimitive(row.updatedAt())
         if (!clampFutureTimestamps) return
         val ceiling = serverClock() + clampSlackMs
         if (row.updatedAt() > ceiling) row[UPDATED_AT] = JsonPrimitive(ceiling)
+        // episode_play's removal time (#1709 r6): bounded by the ceiling or the merge window past the viewing, whichever is later.
+        val removedAt = row.removedAt() ?: return
+        val watchedAt = (row[WATCHED_AT] as? JsonPrimitive)?.longOrNull ?: return
+        val bound = maxOf(ceiling, watchedAt + MERGE_WINDOW_MS)
+        if (removedAt > bound) row[REMOVED_AT] = JsonPrimitive(bound)
     }
 
     private fun Map<String, JsonElement>.updatedAt(): Long = (getValue(UPDATED_AT) as JsonPrimitive).longOrNull ?: error("$UPDATED_AT is not a number")
@@ -602,7 +804,20 @@ class FakeSupabaseServer(
         private const val ENTITLEMENT = "entitlement"
         private val POSTGREST_TIMESTAMP: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSSxxx")
         private const val UPDATED_AT = "updated_at_epoch_ms"
+        private const val DEFAULTS_AT_CHOICE = "defaults_at_choice"
+        private const val MUTED_GENRE_CHOICE = "muted_genre_choice"
         private const val SERVER_SEQ = "server_seq"
+        private const val REWATCH = "rewatch"
+        private const val MERGED = "merged"
+        private const val REMOVED_AT = "removed_at_epoch_ms"
+        private const val WATCHED_AT = "watched_at_epoch_ms"
+
+        /** The clients' merge window (`RemoteApplier.MERGE_WINDOW_MS`), which the server's removal-time bound repeats. */
+        private const val MERGE_WINDOW_MS = 5 * 60 * 1000L
+        private const val DELETED = "deleted"
+        private const val EPISODE_PLAY = "episode_play"
+        private const val GENRE_IDS = "genre_ids"
+        private const val COLLECTION_ENTRY = "collection_entry"
         private val RESERVED_PARAMETERS = setOf("select", "order", "limit", "offset")
 
         private val text = Column(Type.TEXT)
@@ -641,6 +856,8 @@ class FakeSupabaseServer(
                     // it is one of the columns the push must send explicitly.
                     "revisit_willingness" to nullableBoolean,
                     "cowatch_pinned" to booleanDefault(false),
+                    // #565 (20261205000000). An empty value never replaces a stored one: see `keep_stored_genre_ids`.
+                    "genre_ids" to textDefault(""),
                 ),
             ),
             TableSchema(
@@ -732,6 +949,49 @@ class FakeSupabaseServer(
                     "deleted" to booleanDefault(false),
                 ),
             ),
+            // EPIC 51 / ADR 0036 (#643). The Display Preferences group: one row per account, so the key is
+            // empty and the stored key is the user id alone. Every member is NOT NULL and always sent, so no
+            // member has a default, and a push that omitted one would be refused, as PostgREST refuses it.
+            TableSchema(
+                "display_preferences",
+                emptyList(),
+                linkedMapOf(
+                    "theme" to text,
+                    "language" to text,
+                    "region" to text,
+                    "animations_enabled" to Column(Type.BOOLEAN),
+                    "triage_deck_animations" to Column(Type.BOOLEAN),
+                    "tick_animations" to Column(Type.BOOLEAN),
+                    "triage_control_scheme" to text,
+                    "triage_snooze_period" to text,
+                    "triage_snooze_placement" to text,
+                    "muted_genres_in_search" to Column(Type.BOOLEAN),
+                    UPDATED_AT to integer,
+                ),
+            ),
+            // EPIC 51 / ADR 0036 (#644). The Muted Genres marker, one row per account: no key columns, and no
+            // `deleted`, as the marker is never removed.
+            TableSchema(
+                "muted_genre_choice",
+                emptyList(),
+                linkedMapOf(
+                    "defaults_at_choice" to text,
+                    UPDATED_AT to integer,
+                ),
+            ),
+            // The decisions, keyed by media type and TMDB genre id. `deleted` defaults to false, as the migration's
+            // `deleted boolean not null default false` does: a row that omits it is a live decision.
+            TableSchema(
+                "muted_genre",
+                listOf("media_type", "genre_id"),
+                linkedMapOf(
+                    "media_type" to text,
+                    "genre_id" to integer,
+                    "name" to text,
+                    "deleted" to booleanDefault(false),
+                    UPDATED_AT to integer,
+                ),
+            ),
             TableSchema(
                 "episode_play",
                 listOf("id"),
@@ -742,6 +1002,12 @@ class FakeSupabaseServer(
                     "watched_at_epoch_ms" to integer,
                     UPDATED_AT to integer,
                     "deleted" to booleanDefault(false),
+                    // #1680 (20261222000000). Never cleared once set: see `discard_stale_episode_play_write()`.
+                    REWATCH to booleanDefault(false),
+                    // #1709 (same migration): the merge wrote this state, not the person; see `episodePlayUpdate`.
+                    MERGED to booleanDefault(false),
+                    // #1709 (same migration): when the person removed it; on a merged tombstone, an inferred removal.
+                    REMOVED_AT to nullableInteger,
                 ),
             ),
         ).associateBy { it.name }

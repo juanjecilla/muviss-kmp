@@ -14,6 +14,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.v2.runComposeUiTest
 import com.codingpit.muviss.core.common.AppVersion
+import com.codingpit.muviss.core.common.erase.DataEraseFence
 import com.codingpit.muviss.core.common.flags.FeatureFlags
 import com.codingpit.muviss.core.common.flags.SnoozePeriod
 import com.codingpit.muviss.core.common.flags.SnoozePlacement
@@ -234,6 +235,10 @@ internal object NoFlags : FeatureFlags {
     override suspend fun setCompletionPromptEnabled(enabled: Boolean) = Unit
     override val countSpecialsTowardProgress = MutableStateFlow(false)
     override suspend fun setCountSpecialsTowardProgress(enabled: Boolean) = Unit
+    override val showSpecialsLeft = MutableStateFlow(true)
+    override val specialsLeftInAssistant = MutableStateFlow(false)
+    override suspend fun setShowSpecialsLeft(enabled: Boolean) = Unit
+    override suspend fun setSpecialsLeftInAssistant(enabled: Boolean) = Unit
     override suspend fun setTriageControlScheme(scheme: TriageControlScheme) = Unit
     override suspend fun setAnimationsEnabled(enabled: Boolean) = Unit
     override suspend fun setTriageDeckAnimations(enabled: Boolean) = Unit
@@ -251,7 +256,7 @@ internal fun settingsActions(repository: FakeRepository, permission: Notificatio
     SetNotificationsEnabledUseCase(repository, permission),
     SetCrashReportsEnabledUseCase(repository),
     MutedGenresActions(repository),
-    ExportDataUseCase(repository),
+    ExportDataUseCase(repository, DataEraseFence()),
     SetDeviceBackupEnabledUseCase(repository),
 )
 
@@ -270,7 +275,7 @@ internal fun settingsViewModel(
         SetNotificationsEnabledUseCase(repository, permission),
         SetCrashReportsEnabledUseCase(repository),
         MutedGenresActions(repository),
-        ExportDataUseCase(repository),
+        ExportDataUseCase(repository, DataEraseFence()),
         SetDeviceBackupEnabledUseCase(repository),
     ),
     AppVersion(versionName = "1.0.0", versionCode = 1),

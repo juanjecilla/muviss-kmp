@@ -3,6 +3,7 @@ package com.codingpit.muviss.feature.search.domain
 import com.codingpit.muviss.core.common.AppClock
 import com.codingpit.muviss.core.common.erase.DataEraseFence
 import com.codingpit.muviss.models.Genre
+import com.codingpit.muviss.models.GenreKey
 import com.codingpit.muviss.models.MediaId
 import com.codingpit.muviss.models.MediaSummary
 import com.codingpit.muviss.models.MediaType
@@ -35,6 +36,9 @@ data class ForYouRun(val run: DiscoverRun, val seeds: List<MediaId>, val mustAsk
  */
 data class ForYouRefresh(val answers: List<ForYouAnswer>, val failed: Set<MediaId>, val asked: Set<MediaId> = emptySet())
 
+/** The taste picks (#406) for the genres asked, and the [failed] genres whose request failed. The picks already include what was kept. */
+data class TasteRefresh(val picks: List<MediaSummary>, val failed: Set<GenreKey>)
+
 /**
  * The stored raw TMDB responses behind Discover (#724), and "For you"'s copy (#785). Raw means before Muted Genres
  * and before the library: the caller filters at read, so a mute change never shows stale titles. Every method takes
@@ -49,6 +53,10 @@ interface DiscoverCache {
     suspend fun saveGenres(type: MediaType, genres: List<Genre>, fetchedAtEpochMs: Long, language: String)
     suspend fun popular(type: MediaType, page: Int, language: String): Saved<PagedResult<MediaSummary>>?
     suspend fun savePopular(type: MediaType, page: Int, result: PagedResult<MediaSummary>, fetchedAtEpochMs: Long, language: String)
+
+    /** One liked genre's first page of "For you" taste picks (#406), stored like a popular page, so it opens offline. */
+    suspend fun tasteGenre(genre: GenreKey, language: String): Saved<PagedResult<MediaSummary>>? = null
+    suspend fun saveTasteGenre(genre: GenreKey, result: PagedResult<MediaSummary>, fetchedAtEpochMs: Long, language: String) = Unit
 
     /** The answers stored for the seed set [seeds] in [language], or null when that set has none. A different set is a miss. */
     suspend fun forYou(seeds: List<MediaId>, language: String): List<ForYouAnswer>? = null
@@ -191,6 +199,62 @@ class DiscoverFeed(
             erasures.write(run.run.erasure) { cache.saveForYou(seeds, answers, run.run.language) }
         }
         return ForYouRefresh(answers, failed = asked.filterValues { it.isFailure }.keys, asked = asked.keys)
+    }
+
+    /**
+     * The "For you" taste picks (#406): the first page of each of [genres] (already capped by [TasteForYou.genresToAsk]),
+     * in order, with the muted genres excluded at the request as Discover does. A genre's stored page is used while it is
+     * within [TTL_MS] of [run]'s start, so a library change costs no request; a stale or missing one is asked for, and when
+     * that fails the stored page (if any) is kept. A genre with neither contributes nothing. With [forced] (an explicit
+     * Refresh, #974) every genre is asked, whatever its copy's age, so a cancelled run's replacement still asks. The
+     * failures are reported in [TasteRefresh.failed], so the next reconnection can ask again; they never show as an error.
+     * The genres in [mustAsk] are the ones a previous run owes (their request failed): each is asked whatever its copy's
+     * age, as [forced] does for all of them, so a failed Refresh inside the TTL is retried on reconnection (#406).
+     * [onFailure] is called with each genre as its request fails, before the run returns, so a caller that is cancelled
+     * part-way through keeps the failures it has already seen.
+     * [onSuccess] is called with each genre as its fresh page is answered and stored, so a caller that is cancelled
+     * part-way through clears the debt of the genres it already has, and keeps the debt of the rest.
+     */
+    @Suppress("LongParameterList") // Each argument is one input of the run; the callbacks are the ones added for #406's cancelled-run debt.
+    suspend fun tastePicks(
+        run: DiscoverRun,
+        genres: List<GenreKey>,
+        muted: MutedGenres,
+        forced: Boolean = false,
+        mustAsk: Set<GenreKey> = emptySet(),
+        onFailure: (GenreKey) -> Unit = {},
+        onSuccess: (GenreKey) -> Unit = {},
+    ): TasteRefresh {
+        val picks = mutableListOf<MediaSummary>()
+        val failed = mutableSetOf<GenreKey>()
+        for (genre in genres) {
+            val now = run.startedAtEpochMs
+            val stored = cache.tasteGenre(genre, run.language)
+            val owed = forced || genre in mustAsk
+            if (!owed && stored != null && now - stored.fetchedAtEpochMs <= TTL_MS) {
+                picks += stored.value.items
+                continue
+            }
+            val fetched = repository.discover(genre.type, page = 1, genreId = genre.id, excludedGenreIds = muted.forType(genre.type), fresh = true)
+                .onSuccess { result ->
+                    erasures.write(run.erasure) { cache.saveTasteGenre(genre, result, now, run.language) }
+                    onSuccess(genre)
+                }
+            fetched.onSuccess { picks += it.items }.onFailure {
+                failed += genre
+                onFailure(genre)
+                picks += stored?.value?.items.orEmpty()
+            }
+        }
+        return TasteRefresh(picks, failed)
+    }
+
+    /**
+     * The stored taste pages for [genres], whatever their age, with no request. The first thing "For you" shows while
+     * [tastePicks] asks for fresh ones (#406).
+     */
+    suspend fun storedTastePicks(run: DiscoverRun, genres: List<GenreKey>): List<MediaSummary> = genres.flatMap { genre ->
+        cache.tasteGenre(genre, run.language)?.value?.items.orEmpty()
     }
 
     /**

@@ -48,16 +48,20 @@ class DependabotWorkerLocksTest < Minitest::Test
     refute triggers.key?("pull_request_target"), "a pull_request_target trigger would hand the App token to fork code"
   end
 
+  # Exact clauses, not substrings: an `|| ...` appended to a clause or a clause turned into `!=` would
+  # still contain every expected string (#1385 review).
+  def gate_clauses(job)
+    job.fetch("if").split("&&").map(&:strip)
+  end
+
   def test_both_jobs_are_gated_on_dependabot_author_branch_and_same_repo
-    [regenerate, push].each do |job|
-      cond = job.fetch("if")
-      [GATE_ACTOR, GATE_AUTHOR, GATE_BRANCH, GATE_REPO].each { |g| assert_includes cond, g }
-    end
+    assert_equal [GATE_ACTOR, GATE_AUTHOR, GATE_BRANCH, GATE_REPO], gate_clauses(regenerate)
+    assert_equal [GATE_ACTOR, GATE_AUTHOR, GATE_BRANCH, GATE_REPO], gate_clauses(push).drop(1)
   end
 
   def test_the_push_waits_for_a_successful_regeneration
     assert_equal ["regenerate"], Array(push.fetch("needs"))
-    assert_includes push.fetch("if"), "needs.regenerate.result == 'success'"
+    assert_equal "needs.regenerate.result == 'success'", gate_clauses(push).first
   end
 
   def test_the_regenerating_job_holds_no_secrets_and_only_reads

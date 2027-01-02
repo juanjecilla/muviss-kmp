@@ -32,6 +32,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -114,7 +115,7 @@ fun CollectionScreen(
     /** The way into the Pick Session (EPIC 51, #545), drawn on the Library segment. Null draws nothing. */
     onOpenNextPick: (() -> Unit)? = null,
 ) {
-    var segment by remember { mutableStateOf(CollectionSegment.LIBRARY) }
+    var segment by rememberSaveable { mutableStateOf(CollectionSegment.LIBRARY) }
     val state by viewModel.state.collectAsStateWithLifecycle()
 
     Column(Modifier.fillMaxSize()) {

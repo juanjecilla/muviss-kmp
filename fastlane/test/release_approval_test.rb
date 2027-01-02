@@ -49,6 +49,54 @@ class ReleaseApprovalTest < Minitest::Test
     assert_includes result.first[:reason], "app/src/Main.kt"
   end
 
+  # #1991: the ledger the notes script writes beside the notes, for the branch's own version and no other dot file.
+  def test_a_bot_commit_may_change_the_notes_ledger_of_its_own_version_only
+    ledger = ->(path) { refusals(commit("b4", author: "github-actions[bot]", files: ["docs/changelog/1.8.0.md", path])) }
+    assert_empty ledger.call("fastlane/release-notes/v1.8.0/.generated")
+    %w[v1.7.0/.generated v1.8.0/.generated.sh v1.8.0/x.generated v1.8.0/.other v1.8.0/x/.generated v1x8x0/.generated .generated].each do |other|
+      refute_empty ledger.call("fastlane/release-notes/#{other}"), other
+    end
+  end
+
+  # --- #1990: a release branch is cut from develop, so it carries develop's own commits ------------------------------
+
+  def develop_commit(on_develop: -> { true }, author: "someone", merged: true, approved: true, base: "develop")
+    c = commit("d1", author: author, files: ["app/Feature.kt"], prs: [pr(5, base: base, merged: merged, approved: approved)])
+    c.on_develop = on_develop
+    c
+  end
+
+  def test_a_commit_on_develop_through_its_approved_merged_pr_is_approvable_on_a_release_branch
+    assert_equal [], refusals(develop_commit)
+    # Dependabot's, or the release App's forward and back-merge: the PR decides, not the author.
+    assert_equal [], refusals(develop_commit(author: "#{APP}[bot]"))
+  end
+
+  def test_a_commit_is_refused_unless_it_is_on_develop_through_an_approved_merged_pr
+    { "not on develop" => { on_develop: -> { false } }, "not asked" => { on_develop: nil }, "unapproved" => { approved: false },
+      "not merged" => { merged: false },
+      "into main" => { base: "main" }, "into another release" => { base: "release/1.7.0" } }.each do |what, change|
+      assert_equal ["d1"], refusals(develop_commit(**change)).map { |refusal| refusal[:sha] }, what
+    end
+  end
+
+  # A PR merged into the branch decides its commit alone, as before: a second one into develop does not replace its approval.
+  def test_an_unapproved_fix_into_the_branch_is_not_saved_by_its_pr_into_develop
+    c = develop_commit
+    c.prs << pr(6, approved: false)
+    assert_equal ["the fix PR into #{BRANCH} has no approval"], refusals(c).map { |r| r[:reason] }
+  end
+
+  # A hotfix is cut from main: a commit of develop on it would ship what was never released.
+  def test_a_commit_on_develop_is_refused_on_a_hotfix_branch
+    refused = ReleaseApproval.refusals(commits: [develop_commit], branch: "hotfix/1.8.1", release_app_slug: APP)
+    assert_equal ["the PR for this commit did not merge into hotfix/1.8.1"], refused.map { |r| r[:reason] }
+  end
+
+  def test_an_unreadable_develop_is_never_an_approval
+    assert_raises(RuntimeError) { refusals(develop_commit(on_develop: -> { raise "gh exited 1" })) }
+  end
+
   def test_a_bot_commit_with_no_files_is_refused
     assert_equal ["bot commit changes no files"], refusals(commit("b2", author: "github-actions[bot]")).map { |r| r[:reason] }
   end
@@ -96,7 +144,7 @@ class ReleaseApprovalTest < Minitest::Test
 
   def test_a_fix_whose_pr_went_to_develop_is_refused
     c = commit("c3", author: "dev", prs: [pr(1492, base: "develop")])
-    assert_equal "the PR for this commit did not merge into release/1.8.0", refusals(c).first[:reason]
+    assert_equal "the PR for this commit merged into develop, but the commit is not on develop", refusals(c).first[:reason]
   end
 
   def test_a_fix_whose_pr_is_still_open_is_refused
@@ -177,12 +225,18 @@ class ReleaseApprovalTest < Minitest::Test
 
   # --- the CLI: the head judged is the head approved, renames count on both paths, every check page ----------
 
+  NO_SUCH_ENDPOINT = %r{/commits/[^/]+/files(\?|\z)}
+
   # A fake gh: a path maps to a JSON value; a list (--paginate --slurp) maps to its pages.
   class FakeGh
     attr_reader :calls
 
     # diffs: the text served to a diff read (Accept: application/vnd.github.diff), by path.
     def initialize(answers, diffs = {})
+      # GitHub has no commits/SHA/files endpoint and answers 422 (#1986): a fake that answered it would hide that.
+      missing = answers.keys.grep(NO_SUCH_ENDPOINT)
+      raise ArgumentError, "GitHub has no such endpoint: #{missing.first}" unless missing.empty?
+
       @answers = answers
       @diffs = diffs
       @calls = []
@@ -209,6 +263,11 @@ class ReleaseApprovalTest < Minitest::Test
     { "head" => { "sha" => head, "ref" => ref }, "base" => { "ref" => base, "sha" => BASE_SHA } }
   end
 
+  # The commit object, paginated and slurped: one object per page, each carrying its own part of the file list.
+  def commit_pages(sha, *file_pages)
+    file_pages.map { |files| { "sha" => sha, "files" => files } }
+  end
+
   def answers(pr: pr_json, total: nil, commits: [[{ "sha" => "c1", "author" => { "login" => APP + "[bot]" } }]],
               details: { "c1" => { "files" => [{ "filename" => "fastlane/release-notes/v1.8.0/en-US.txt" }] } },
               pulls: { "c1" => [[{ "number" => 90, "base" => { "ref" => BRANCH }, "merged_at" => "t" }]] },
@@ -218,7 +277,7 @@ class ReleaseApprovalTest < Minitest::Test
       "repos/#{REPO}/pulls/7" => pr,
       "repos/#{REPO}/compare/#{BASE_SHA}...#{HEAD}" => { "commits" => commits.flatten(1),
                                                       "total_commits" => total || commits.flatten(1).size },
-      "repos/#{REPO}/commits/c1/files?per_page=100" => [Array(details["c1"]["files"])],
+      "repos/#{REPO}/commits/c1?per_page=100" => commit_pages("c1", Array(details["c1"]["files"])),
       "repos/#{REPO}/commits/c1/pulls" => pulls["c1"],
       "repos/#{REPO}/pulls/90/reviews" => reviews[90],
       "repos/#{REPO}/commits/#{HEAD}/check-runs?per_page=100" => checks.map { |page| { "check_runs" => page } },
@@ -302,8 +361,8 @@ class ReleaseApprovalTest < Minitest::Test
     # final read of the PR. H1's checks are never read: its commits already refuse it (review on #1558, round 29).
     range = a["repos/#{REPO}/compare/#{BASE_SHA}...#{HEAD}"]
     a["repos/#{REPO}/compare/#{BASE_SHA}...#{HEAD}"] = -> { live = OLD; heads << live; range }
-    files = a["repos/#{REPO}/commits/c1/files?per_page=100"]
-    a["repos/#{REPO}/commits/c1/files?per_page=100"] = -> { live = HEAD; heads << live; files }
+    files = a["repos/#{REPO}/commits/c1?per_page=100"]
+    a["repos/#{REPO}/commits/c1?per_page=100"] = -> { live = HEAD; heads << live; files }
     gh = FakeGh.new(a)
     gh.define_singleton_method(:call) do |args|
       value = @answers.fetch(args.last)
@@ -337,31 +396,40 @@ class ReleaseApprovalTest < Minitest::Test
     refute ok
   end
 
-  # Bot commit file listings are read to the end of every page. The commit object carries only its first 300 files,
-  # so a code file on page two of a 300-file commit must be seen, not skipped.
+  # Bot commit file listings are read to the end of every page. One page of the commit object carries only part of a
+  # large commit's files, so a code file on page two of a 300-file commit must be seen, not skipped.
   def notes_file(i)
     { "filename" => "fastlane/release-notes/v1.8.0/#{i}.txt" }
   end
 
   def judge_with_file_pages(pages)
     a = answers
-    a["repos/#{REPO}/commits/c1/files?per_page=100"] = pages
+    a["repos/#{REPO}/commits/c1?per_page=100"] = commit_pages("c1", *pages)
     judge(a)
   end
 
   def test_a_code_file_on_page_two_of_a_300_file_bot_commit_is_refused
     page1 = Array.new(300) { |i| notes_file(i) }
     a = answers(pulls: { "c1" => [[]] })
-    a["repos/#{REPO}/commits/c1/files?per_page=100"] = [page1, [{ "filename" => "app/Feature.kt" }]]
-    ok, = judge(a)
-    refute ok, "an unreviewed bot commit: no approved PR stands behind it"
+    a["repos/#{REPO}/commits/c1?per_page=100"] = commit_pages("c1", page1, [{ "filename" => "app/Feature.kt" }])
+    gh = FakeGh.new(a)
+    ENV["RELEASE_APP_SLUG"] = APP
+    result = nil
+    _, err = capture_io { result = ReleaseApproval::Cli.new(repo: REPO, runner: gh.method(:call)).check("7", HEAD) }
+    refute result, "an unreviewed bot commit: no approved PR stands behind it"
+    # Page one is notes only, so the refusal can only come from the code file on page two: ignoring page two approves.
+    assert_match(%r{^refused: c1: bot commit changes app/Feature\.kt}, err, "the refusal names the page-two code file")
+  ensure
+    ENV.delete("RELEASE_APP_SLUG")
   end
 
   def test_a_bot_commit_whose_every_page_is_notes_is_approved_after_the_first_page_is_full
     page1 = Array.new(300) { |i| notes_file(i) }
     ok, gh = judge_with_file_pages([page1, [notes_file(300)]])
     assert_equal true, ok
-    assert(gh.calls.any? { |c| c.last == "repos/#{REPO}/commits/c1/files?per_page=100" }, "the file listing is paginated")
+    listing = gh.calls.select { |c| c.last == "repos/#{REPO}/commits/c1?per_page=100" }
+    assert_equal 1, listing.size, "the commit object is read once, as a paginated listing"
+    assert_includes listing.first, "--paginate", "every page of the file list is requested, not only the first"
   end
 
   # GitHub lists at most 3000 files for one commit. A listing that reaches the cap cannot be known to be whole, so the
@@ -370,6 +438,22 @@ class ReleaseApprovalTest < Minitest::Test
     pages = Array.new(30) { |p| Array.new(100) { |i| notes_file(p * 100 + i) } }
     ok, = judge_with_file_pages(pages)
     refute ok
+  end
+
+  # A page with no file list is not an empty one: the commit is left unjudged, even a person's with an approved fix,
+  # whose files decide nothing.
+  def test_a_commit_page_without_a_file_list_is_never_approved
+    human = [[{ "sha" => "c1", "author" => { "login" => "someone" } }]]
+    first = commit_pages("c1", [notes_file(0)]).first
+    [[{ "sha" => "c1" }], [first, { "sha" => "c1" }], [{ "sha" => "c1", "files" => nil }]].each do |pages|
+      a = answers(commits: human)
+      a["repos/#{REPO}/commits/c1?per_page=100"] = pages
+      assert_equal :unjudged, verdict_of("7", a), pages.inspect
+    end
+  end
+
+  def test_the_fake_rejects_the_commit_files_endpoint_that_github_does_not_have
+    assert_raises(ArgumentError) { FakeGh.new("repos/#{REPO}/commits/c1/files?per_page=100" => []) }
   end
 
   def test_a_failing_check_on_a_later_page_refuses_the_release_pr
@@ -414,6 +498,69 @@ class ReleaseApprovalTest < Minitest::Test
     assert_includes err, "usage"
   end
 
+
+  # --- sync PRs into release/X (#c) ----------------------------------------------------------------
+
+  SYNC_SHA = "1111111111111111111111111111111111111111".freeze
+  SYNC_BASE = "2222222222222222222222222222222222222222".freeze
+
+  def sync(overrides = {})
+    { number: 1600, head_ref: "sync/main-into-release-1.9.0", base_ref: "release/1.9.0", author: "#{APP}[bot]",
+      files: ["docs/adr/0030-staged-releases-internal-beta-production.md"], draft: false, mergeable: true,
+      merged: false }.merge(overrides)
+  end
+
+  def sync_reasons(pr = sync, checks: GREEN, verify: ->(_sha, _base) { nil })
+    ReleaseApproval.sync_refusals(pr: pr, sha: SYNC_SHA, base_sha: SYNC_BASE, checks: checks,
+                                  release_app_slug: APP, verify: verify)
+  end
+
+  def test_a_sync_the_recomputation_accepts_is_approvable
+    assert_equal [], sync_reasons
+  end
+
+  def test_the_recomputation_is_given_the_sync_commit_and_the_release_head_it_is_based_on
+    seen = []
+    sync_reasons(verify: ->(sha, base) { seen << [sha, base]; nil })
+    assert_equal [[SYNC_SHA, SYNC_BASE]], seen
+  end
+
+  def test_a_sync_the_recomputation_refuses_is_refused_with_its_reason
+    reasons = sync_reasons(verify: ->(_sha, _base) { "the merge's tree is not the sync merge of these heads" })
+    assert_equal ["the merge's tree is not the sync merge of these heads"], reasons
+  end
+
+  def test_a_sync_with_a_red_check_is_refused
+    red = GREEN.map { |c| c.merge(conclusion: "failure") }
+    assert_equal 1, sync_reasons(checks: red).size
+  end
+
+  def test_a_sync_opened_by_someone_else_is_refused
+    assert_match(/release App/, sync_reasons(sync(author: "someone")).first)
+  end
+
+  def test_a_draft_sync_is_refused
+    assert_equal ["the PR is a draft"], sync_reasons(sync(draft: true))
+  end
+
+  # Review on #1558, round 32: the draft is checked last on the PR object, as for back-merges and forwards, so a conflict is
+  # not hidden behind it.
+  def test_a_conflicting_draft_sync_is_refused_for_the_conflict
+    assert_equal ["the PR conflicts with its base"], sync_reasons(sync(draft: true, mergeable: false))
+  end
+
+  def test_a_sync_into_the_wrong_release_line_is_refused
+    assert_match(/not into release\/1\.9\.0/, sync_reasons(sync(base_ref: "release/1.8.0")).first)
+  end
+
+  def test_a_branch_that_is_not_a_sync_branch_is_not_judged_as_one
+    assert_match(/not a sync branch/, sync_reasons(sync(head_ref: "feature/x")).first)
+  end
+
+  def test_a_sync_whose_mergeability_is_unknown_or_conflicting_is_refused
+    assert_equal ["mergeability is not known yet"], sync_reasons(sync(mergeable: nil))
+    assert_equal ["the PR conflicts with its base"], sync_reasons(sync(mergeable: false))
+  end
 
   # --- back-merges into develop -------------------------------------------------------------------
 
@@ -1638,7 +1785,7 @@ class ReleaseApprovalTest < Minitest::Test
                                    "draft" => false, "mergeable" => true, "merged_at" => nil },
       "repos/#{REPO}/compare/#{BASE_SHA}...#{HEAD}" => { "commits" => [{ "sha" => "c1", "author" => { "login" => "#{APP}[bot]" } }],
                                                          "total_commits" => 1 },
-      "repos/#{REPO}/commits/c1/files?per_page=100" => [[{ "filename" => "fastlane/Fastfile" }]],
+      "repos/#{REPO}/commits/c1?per_page=100" => commit_pages("c1", [{ "filename" => "fastlane/Fastfile" }]),
       "repos/#{REPO}/commits/c1/pulls" => [[forward_pr]],
       "repos/#{REPO}/pulls/1535/reviews" => [approver_reviews],
       "repos/#{REPO}/commits/#{HEAD}/check-runs?per_page=100" => [{ "check_runs" => GREEN.map(&:dup) }],
@@ -1750,13 +1897,71 @@ class ReleaseApprovalTest < Minitest::Test
     range = a.find { |path, _| path.match?(%r{/compare/#{BASE_SHA}\.\.\.#{HEAD}\z}) }
     a[range[0]] = range[1].merge("commits" => range[1]["commits"] + [{ "sha" => sha, "author" => { "login" => author } }],
                                  "total_commits" => range[1]["total_commits"] + 1)
-    a["repos/#{REPO}/commits/#{sha}/files?per_page=100"] = [files.map { |f| { "filename" => f } }]
+    a["repos/#{REPO}/commits/#{sha}?per_page=100"] = commit_pages(sha, files.map { |f| { "filename" => f } })
     a["repos/#{REPO}/commits/#{sha}/pulls"] = [pulls]
     a
   end
 
+  # #1990 through the Cli. c2 is a squash commit of PR 91 into develop, which the release branch was cut from. What is not on
+  # develop is read once, for the whole range, from develop's tip and the judged head, both by SHA.
+  DEVELOP_REF = "repos/#{REPO}/git/ref/heads/develop".freeze
+  DEVELOP_SHA = ("7" * 40).freeze
+  NOT_ON_DEVELOP = "repos/#{REPO}/compare/#{DEVELOP_SHA}...#{HEAD}".freeze
+
+  def develop_range(missing: ["c1"], total: missing.size, pull: {}, reviews: [review("coderabbitai[bot]", "APPROVED")], shas: ["c2"])
+    a = shas.reduce(answers) do |range, sha|
+      number = 89 + sha.delete("c").to_i
+      with_commit(range, sha, author: "someone", files: ["app/Feature.kt"],
+                              pulls: [{ "number" => number, "base" => { "ref" => "develop" }, "merged_at" => "t", "merge_commit_sha" => sha,
+                                        "head" => { "ref" => "feat/x", "sha" => OLD } }.merge(pull)])
+        .merge("repos/#{REPO}/pulls/#{number}/reviews" => [reviews])
+    end
+    a.merge(DEVELOP_REF => { "object" => { "sha" => DEVELOP_SHA } },
+            NOT_ON_DEVELOP => { "total_commits" => total, "commits" => missing.map { |sha| { "sha" => sha } } })
+  end
+
+  def test_the_release_judge_accepts_the_commits_the_branch_got_from_develop
+    assert_equal :approvable, verdict_of("7", develop_range)
+    assert_equal :refused, verdict_of("7", develop_range(missing: %w[c1 c2])), "not on develop"
+    assert_equal :refused, verdict_of("7", develop_range(reviews: [])), "nobody approved it"
+    assert_equal :refused, verdict_of("7", develop_range(reviews: [review("ann", "APPROVED"), review("ann", "CHANGES_REQUESTED")]))
+    assert_equal :refused, verdict_of("7", develop_range(pull: { "merged_at" => nil }))
+    # forward-auto.yml merges a forward with a merge commit, so its own commit is on develop too, under another SHA than the
+    # PR's merge. The head of a squashed PR never is, so it is among what is not on develop.
+    assert_equal :approvable, verdict_of("7", develop_range(pull: { "merge_commit_sha" => "c9" }))
+    assert_equal :refused, verdict_of("7", develop_range(pull: { "merge_commit_sha" => "c9" }, missing: %w[c1 c2]))
+  end
+
+  # A listing that is cut, or that has no numbers, cannot say a commit is on develop.
+  def test_an_incomplete_comparison_with_develop_leaves_the_release_pr_unjudged
+    assert_equal :unjudged, verdict_of("7", develop_range(total: 300))
+    assert_equal :unjudged, verdict_of("7", develop_range.merge(NOT_ON_DEVELOP => {}))
+    assert_equal :unjudged, verdict_of("7", develop_range.merge(DEVELOP_REF => { "object" => {} }))
+  end
+
+  def test_develop_is_read_once_for_the_whole_range
+    ok, gh = judge(develop_range(shas: %w[c2 c3 c4]))
+    assert_equal true, ok
+    assert_equal [1, 1], [DEVELOP_REF, NOT_ON_DEVELOP].map { |path| gh.calls.count { |args| args.last == path } }
+    # A failed one is not asked again for every commit either.
+    broken = develop_range(shas: %w[c2 c3 c4]).reject { |path, _| path == DEVELOP_REF }
+    gh = FakeGh.new(broken)
+    assert_raises(RuntimeError) { ReleaseApproval::Cli.new(repo: REPO, runner: gh.method(:call)).check("7", HEAD) }
+    assert_equal 1, gh.calls.count { |args| args.last == DEVELOP_REF }
+  end
+
+  # The App's forward into develop, approved by the approver App alone, counts as one into a release branch does: judged again.
+  def test_the_approver_apps_forward_into_develop_is_judged_again
+    forward_pull = { "number" => 91, "head" => { "ref" => "forward/pr-1534-to-develop", "sha" => FWD_HEAD, "repo" => { "full_name" => REPO } },
+                     "base" => { "ref" => "develop", "sha" => FWD_BASE }, "user" => { "login" => "#{APP}[bot]" }, "draft" => false }
+    a = release_judgement_answers(approver_reviews: []).merge(develop_range(pull: forward_pull, reviews: [approver_review("APPROVED", FWD_HEAD)]))
+    assert_equal :approvable, verdict_of("7", a, release_judgement_diffs, approver: APPROVER)
+    other = release_judgement_diffs.merge("repos/#{REPO}/compare/#{FWD_BASE}...#{FWD_HEAD}" => FORWARD_PATCH.sub("+new line", "+newer line"))
+    refute_equal :approvable, verdict_of("7", a, other, approver: APPROVER)
+  end
+
   def test_the_release_judge_returns_a_confirmed_refusal_before_any_read_that_cannot_change_it
-    files = "repos/#{REPO}/commits/c1/files?per_page=100"
+    files = "repos/#{REPO}/commits/c1?per_page=100"
     pulls = "repos/#{REPO}/commits/c1/pulls"
     reviews = "repos/#{REPO}/pulls/90/reviews"
     checks = "repos/#{REPO}/commits/#{HEAD}/check-runs?per_page=100"
@@ -1767,12 +1972,14 @@ class ReleaseApprovalTest < Minitest::Test
     incomplete = answers(details: { "c1" => { "files" => Array.new(3000) { |i| { "filename" => notes_file(i) } } } })
     to_develop = answers(details: { "c1" => { "files" => [{ "filename" => "app/Feature.kt" }] } },
                          pulls: { "c1" => [[{ "number" => 90, "base" => { "ref" => "develop" }, "merged_at" => "t" }]] })
+                 .merge(DEVELOP_REF => { "object" => { "sha" => DEVELOP_SHA } },
+                        NOT_ON_DEVELOP => { "total_commits" => 1, "commits" => [{ "sha" => "c1" }] })
     develop_pr = { "number" => 91, "base" => { "ref" => "develop" }, "merged_at" => "t" }
     with_other = lambda do |a|
       a.merge(pulls => [a[pulls].first + [develop_pr]], "repos/#{REPO}/pulls/91/reviews" => [[]])
     end
     c2 = ->(a) { with_commit(a, "c2", author: "someone", files: ["app/Other.kt"], pulls: []) }
-    c2_files = "repos/#{REPO}/commits/c2/files?per_page=100"
+    c2_files = "repos/#{REPO}/commits/c2?per_page=100"
     assert_read_order("7", [
       ["another commit's files, c1 refused", c2.call(refused), {}, c2_files, :refused],
       ["another commit's files, c1 approvable", c2.call(clean), {}, c2_files, :unjudged],
@@ -1782,6 +1989,10 @@ class ReleaseApprovalTest < Minitest::Test
       ["the reviews of the PR merged into the branch", clean, {}, reviews, :unjudged],
       ["another PR's reviews, the fix unapproved", with_other.call(refused), {}, "repos/#{REPO}/pulls/91/reviews", :refused],
       ["another PR's reviews, the fix approved", with_other.call(clean), {}, "repos/#{REPO}/pulls/91/reviews", :unjudged],
+      ["develop's tip, a commit from develop", develop_range, {}, DEVELOP_REF, :unjudged],
+      ["what is not on develop, a commit from develop", develop_range, {}, NOT_ON_DEVELOP, :unjudged],
+      ["the reviews of a PR into develop, its commit not there", develop_range(missing: %w[c1 c2]), {}, "repos/#{REPO}/pulls/91/reviews", :refused],
+      ["the reviews of a PR into develop, its commit there", develop_range, {}, "repos/#{REPO}/pulls/91/reviews", :unjudged],
       ["the head's checks, a commit refused", refused, {}, checks, :refused],
       ["the head's checks, every commit approvable", clean, {}, checks, :unjudged],
     ])
@@ -1819,6 +2030,76 @@ class ReleaseApprovalTest < Minitest::Test
       ["the checks of a back-merge that changes code", code, {}, checks, :refused],
       ["the checks of a notes-only back-merge", notes, {}, checks, :unjudged],
     ])
+  end
+
+  # The sync judge through Cli#check, its recomputation stubbed: VERDICT is its reason (nil accepts the merge, :raise is a
+  # failed fetch), CHECKS the head's conclusion (:missing for a failed read), FIRST and FINAL the mergeability on the first
+  # and the final read of the PR. Returns the verdict (as verdict_of names it) and the API paths read.
+  def sync_check(verdict: nil, checks: "success", first: true, final: true, draft: false)
+    pr = { "head" => { "sha" => HEAD, "ref" => "sync/main-into-release-1.9.0" },
+           "base" => { "ref" => "release/1.9.0", "sha" => BASE_SHA }, "user" => { "login" => "#{APP}[bot]" },
+           "draft" => draft, "merged_at" => nil }
+    check_read = "repos/#{REPO}/commits/#{HEAD}/check-runs?per_page=100"
+    answers = {}
+    answers[check_read] = [{ "check_runs" => GREEN.map { |c| c.transform_keys(&:to_s).merge("conclusion" => checks) } }] unless checks == :missing
+    gh = FakeGh.new(answers)
+    reads = []
+    pr_reads = 0
+    runner = lambda do |args|
+      reads << args.last
+      if args.last == "repos/#{REPO}/pulls/1600"
+        pr_reads += 1
+        return JSON.generate(pr.merge("mergeable" => pr_reads > 1 ? final : first))
+      end
+      gh.call(args)
+    end
+    cli = ReleaseApproval::Cli.new(repo: REPO, runner: runner)
+    cli.define_singleton_method(:sync_verdict) do |_commit, _base|
+      raise "the sync commit could not be fetched" if verdict == :raise
+
+      verdict
+    end
+    ENV["RELEASE_APP_SLUG"] = APP
+    ok = nil
+    begin
+      capture_io { ok = cli.check("1600", HEAD) }
+      got = { true => :approvable, false => :refused }.fetch(ok, ok)
+    rescue StandardError
+      got = :unjudged
+    end
+    [got, reads]
+  ensure
+    ENV.delete("RELEASE_APP_SLUG")
+  end
+
+  # Every row runs and the failures are reported together. A pending mergeability is never a reason to skip the
+  # recomputation or the checks: Cli#check approves it once the final read says the PR merges cleanly.
+  def test_the_sync_judge_returns_a_confirmed_refusal_before_any_read_that_cannot_change_it
+    disagrees = "the merge's tree is not the sync merge of these heads"
+    rows = [
+      ["a genuine sync, mergeability known", {}, :approvable],
+      ["a genuine sync, mergeability resolved on the final read", { first: nil }, :approvable],
+      ["a genuine sync, mergeability still pending", { first: nil, final: nil }, :pending],
+      ["a red build and a recomputation that disagrees, mergeability resolved late",
+       { verdict: disagrees, checks: "failure", first: nil }, :refused],
+      ["a recomputation that disagrees, mergeability resolved late", { verdict: disagrees, first: nil }, :refused],
+      ["a red build, mergeability resolved late", { checks: "failure", first: nil }, :refused],
+      ["a failed recomputation, mergeability pending", { verdict: :raise, first: nil }, :unjudged],
+      # Review on #1558, round 32: a draft alone is no refusal (exit 7, the clean cleanup), and nothing past the PR object
+      # is read for it; a draft the PR object also refuses is refused, and a draft whose head moved is stale.
+      ["a failed recomputation of a draft", { verdict: :raise, draft: true }, :draft],
+      ["a failed recomputation of a conflicting draft", { verdict: :raise, draft: true, first: false }, :refused],
+      ["a failed recomputation of a conflicting sync", { verdict: :raise, first: false }, :refused],
+      ["unreadable checks, the recomputation disagreeing", { verdict: disagrees, checks: :missing }, :refused],
+      ["unreadable checks, the recomputation accepting", { checks: :missing, first: nil }, :unjudged],
+    ]
+    failures = rows.filter_map do |what, args, expected|
+      got, = sync_check(**args)
+      "#{what}: #{got}, not #{expected}" unless got == expected
+    end
+    _, reads = sync_check(verdict: disagrees)
+    failures << "the checks were read after the recomputation refused" if reads.any? { |r| r.include?("/check-runs") }
+    assert_empty failures
   end
 
   BINARY_PATCH = "diff --git a/app/icon.png b/app/icon.png\nindex 1111111..2222222 100644\nBinary files a/app/icon.png and b/app/icon.png differ\n".freeze
@@ -1871,6 +2152,112 @@ class ReleaseApprovalTest < Minitest::Test
   end
 end
 
+# The approver's own recomputation (Cli#sync_verdict) against a real repository with an origin: a genuine sync
+# merge passes, and a merge whose parents are not the PR's base and main is refused whatever its tree says.
+class ApprovalSyncVerdictTest < Minitest::Test
+  def setup
+    @dir = Dir.mktmpdir
+    @origin = Dir.mktmpdir
+    Open3.capture3("git", "init", "-q", "--bare", @origin)
+    git("init", "-q", "-b", "main")
+    git("config", "user.email", "t@example.com")
+    git("config", "user.name", "test")
+    git("config", "commit.gpgsign", "false")
+    write("docs/adr/0030.md", "# ADR\n\nThe decision.\n")
+    write("app.txt", "base\n")
+    git("add", "-A")
+    git("commit", "-q", "-m", "base")
+    @base = git("rev-parse", "HEAD")
+    git("switch", "-q", "--detach", @base)
+    write("docs/adr/0030.md", "# ADR\n\nThe decision.\n\nmain\n")
+    git("commit", "-qam", "main amendment")
+    @main = git("rev-parse", "HEAD")
+    git("switch", "-q", "--detach", @base)
+    write("docs/adr/0030.md", "# ADR\n\nThe decision.\n\nrelease\n")
+    git("commit", "-qam", "release amendment")
+    @release = git("rev-parse", "HEAD")
+    git("remote", "add", "origin", @origin)
+    git("push", "-q", "origin", "#{@main}:refs/heads/main")
+    @sync = Dir.chdir(@dir) { ReleaseMerge::Repo.new.sync_merge(@release, @main, message: "sync")[:commit] }
+    refute_nil @sync
+  end
+
+  def teardown
+    FileUtils.remove_entry(@dir) if @dir && File.directory?(@dir)
+    FileUtils.remove_entry(@origin) if @origin && File.directory?(@origin)
+  end
+
+  def verdict(commit, base)
+    Dir.chdir(@dir) { ReleaseApproval::Cli.new(repo: "unused/unused").send(:sync_verdict, commit, base) }
+  end
+
+  SYNC_REPO = "muviss/app".freeze
+  SYNC_APP = "release-app".freeze
+
+  def cli_sync_reasons(reads, conclusion:, base_sha: @release)
+    checks_path = "repos/#{SYNC_REPO}/commits/#{@sync}/check-runs?per_page=100"
+    runner = lambda do |args|
+      reads << args.last
+      raise "no answer for #{args.last}" unless args.last == checks_path
+
+      JSON.generate([[{ "check_runs" => [{ "name" => "build", "status" => "completed", "conclusion" => conclusion }] }]])
+    end
+    pr = { "head" => { "sha" => @sync, "ref" => "sync/main-into-release-1.9.0" },
+           "base" => { "ref" => "release/1.9.0", "sha" => base_sha },
+           "user" => { "login" => "#{SYNC_APP}[bot]" }, "draft" => false, "mergeable" => true, "merged_at" => nil }
+    cli = ReleaseApproval::Cli.new(repo: SYNC_REPO, runner: runner)
+    Dir.chdir(@dir) { cli.send(:sync_reasons, 7, pr, SYNC_APP, @sync) }
+  end
+
+  def test_a_genuine_sync_is_recomputed_and_accepted
+    assert_nil verdict(@sync, @release)
+  end
+
+  def test_a_sync_whose_first_parent_is_not_the_pr_base_is_refused
+    assert_match(/first parent/, verdict(@sync, @main))
+  end
+
+  def test_a_merge_with_its_parents_reversed_is_refused
+    reversed = Dir.chdir(@dir) { ReleaseMerge::Repo.new.sync_merge(@main, @release, message: "sync")[:commit] }
+    refute_nil reversed
+    assert_match(/first parent/, verdict(reversed, @release))
+  end
+
+  # Through the Cli, as `check` reaches it: the PR's own facts, the real recomputation from origin and the head's checks.
+  # The sync rule's unit tests call sync_refusals directly, so a wrong call in the Cli (it once passed pr_facts two
+  # arguments, an ArgumentError on every sync PR) went unseen.
+  def test_the_cli_judges_a_genuine_sync_pr_end_to_end
+    reads = []
+    assert_equal [], cli_sync_reasons(reads, conclusion: "success")
+    assert_equal ["repos/#{SYNC_REPO}/commits/#{@sync}/check-runs?per_page=100"], reads,
+                 "only the head's checks are read from the API: the sync rule needs no comparison"
+  end
+
+  def test_the_cli_refuses_a_genuine_sync_pr_whose_check_failed
+    assert_equal 1, cli_sync_reasons([], conclusion: "failure").size
+  end
+
+  def test_the_cli_refuses_a_sync_pr_based_on_another_head
+    reasons = cli_sync_reasons([], conclusion: "success", base_sha: @main)
+    assert(reasons.any? { |r| r.include?("first parent") }, reasons.inspect)
+  end
+
+  private
+
+  def write(path, text)
+    full = File.join(@dir, path)
+    FileUtils.mkdir_p(File.dirname(full))
+    File.write(full, text)
+  end
+
+  def git(*args)
+    out, err, status = Open3.capture3("git", *args, chdir: @dir)
+    raise "git #{args.join(' ')} failed: #{err}" unless status.success?
+
+    out.force_encoding(Encoding::UTF_8).strip
+  end
+end
+
 # The entrypoint's exit codes, pinned end to end: the real script, with a stub `gh` first on the PATH that serves
 # canned JSON. A head that moves during the judgement is a stale target (exit 5) unless the judged commit is refused on its
 # own (exit 1, the move named beside it); an API error is exit 2.
@@ -1900,10 +2287,13 @@ class ApprovalExitStatusTest < Minitest::Test
     elsif path.include?("/compare/")
       puts JSON.generate("commits" => [{ "sha" => "c1", "author" => { "login" => "release-app[bot]" } }], "total_commits" => 1,
                          "files" => [{ "filename" => "fastlane/release-notes/v1.8.0/en-US.txt" }])
-    elsif path.end_with?("/commits/c1/files?per_page=100")
+    elsif path.match?(%r{/commits/[^/]+/files(\\?|\\z)})
+      warn "gh: No commit found for SHA (HTTP 422)"
+      exit 1
+    elsif path.end_with?("/commits/c1?per_page=100")
       files = [{ "filename" => "fastlane/release-notes/v1.8.0/en-US.txt" }]
       files << { "filename" => "app/Main.kt" } if ENV["STUB_CODE"] == "1"
-      puts JSON.generate([files])
+      puts JSON.generate([{ "sha" => "c1", "files" => files }])
     elsif path.end_with?("/commits/c1/pulls")
       puts JSON.generate([[]])
     elsif path.end_with?("/pulls/7/reviews")
@@ -2593,6 +2983,25 @@ class BackMergeOwnershipTest < Minitest::Test
   end
 end
 
+# The judge step recomputes a sync merge with commit-tree, so it carries a step-scoped identity; a fresh checkout has none.
+# Read from the workflow's text, like the ownership order below (#1577 review).
+class ApproverJudgeIdentityTest < Minitest::Test
+  def judge_env
+    workflow = YAML.load_file(File.expand_path("../../.github/workflows/release-pr-approve.yml", __dir__))
+    steps = workflow.fetch("jobs").values.flat_map { |job| job.fetch("steps", []) }
+    step = steps.find { |s| s["run"].to_s.include?("release_approval.rb check") } or flunk "no judge step"
+    step.fetch("env", {})
+  end
+
+  def test_the_judge_step_names_its_own_author_and_committer
+    env = judge_env
+    %w[GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL].each do |key|
+      assert env[key].to_s.length.positive?, "the judge step must set #{key}"
+      refute_includes env[key].to_s, "${{", "#{key} is a literal, not a caller's expression"
+    end
+  end
+end
+
 # The approver job checks ownership before it judges, refuses or dismisses anything, and treats "not mine" (exit 3) as a
 # skip. Read from the workflow's own text: a reorder fails here, not in a rare race on a live PR.
 class ApproverOwnershipOrderTest < Minitest::Test
@@ -2622,13 +3031,22 @@ class ApproverOwnershipOrderTest < Minitest::Test
     text = judge_step
     filter = text[/case "\$base:\$ref" in.*?esac/m] or flunk "no target filter"
     judged = filter.index("develop:back-merge/*|") or flunk "no judged targets"
-    arm = filter.index("*:release/*|*:hotfix/*|*:back-merge/*)") or flunk "no arm for a retargeted release head"
+    arm = filter.index("*:release/*|*:hotfix/*|*:back-merge/*|*:sync/main-into-release-*)") or flunk "no arm for a retargeted release head"
     catch_all = filter.index("*) echo") or flunk "no catch-all"
     assert judged < arm && arm < catch_all, "the retarget arm must sit between the judged targets and the catch-all"
     body = filter[arm...catch_all]
     assert_includes body, %(dismiss "$number" "$HEAD_SHA" "$base_sha" "$base" clean)
     refute_includes body, "refused", "a target this rule does not judge is never refused"
     assert_includes body, "continue"
+  end
+
+  # The same for a main-into-release sync: judged only into release/*, and dismissed clean when it is retargeted elsewhere.
+  def test_a_retargeted_sync_head_is_dismissed_clean_after_its_judged_arm
+    filter = judge_step[/case "\$base:\$ref" in.*?esac/m] or flunk "no target filter"
+    judged = filter.index("release/*:sync/main-into-release-*) ;;") or flunk "no judged sync target"
+    arm = filter.index("|*:sync/main-into-release-*)") or flunk "no dismissal arm for a retargeted sync head"
+    catch_all = filter.index("*) echo") or flunk "no catch-all"
+    assert judged < arm && arm < catch_all, "a sync into release/* is judged first; a retargeted one is dismissed, not skipped"
   end
 
   def test_an_empty_slug_is_logged_not_silent
@@ -2796,6 +3214,17 @@ class RetargetTest < Minitest::Test
   end
 
   # A PR retargeted to another branch that points at the same commit is another target: the branch name is part of it.
+  # The workflow's clean dismissal for a sync head retargeted from release/1.8.0 to main (head unchanged): the approval
+  # judged against the release branch goes, a person's stays.
+  def test_a_sync_retargeted_off_its_release_branch_loses_the_approval_judged_there
+    reviews = [review(1, APPROVER, "APPROVED", HEAD, ref: "release/1.8.0"), review(2, "ann", "APPROVED", HEAD)]
+    gh = Gh.new(pulls: [pr(head: HEAD, base: "main")], reviews: reviews)
+    dismissed = ReleaseApproval::Cli.new(repo: REPO, runner: gh)
+                                    .dismiss_approvals(7, approver: APPROVER, judged_head: HEAD, judged_base: MAIN_SHA,
+                                                          judged_ref: "main", refused: false)
+    assert_equal [1], dismissed
+  end
+
   def test_a_retarget_to_another_branch_at_the_same_commit_is_a_base_change
     gh = Gh.new(pulls: [pr(head: HEAD, base: "release/1.8.0")], reviews: [review(1, APPROVER, "APPROVED", HEAD)])
     assert_equal :base_moved, state_of(gh)
@@ -2882,6 +3311,17 @@ class ApproverRetargetOrderTest < Minitest::Test
     assert_includes draft_block, "continue", "a draft is never judged"
     refute_includes draft_block, "refused"
     assert branch < text.index("release_approval.rb owned"), "drafts leave before the ownership read and the judgement"
+  end
+
+  # Every head the judge accepts when it is ready gets the clean dismissal when it is a draft, a sync PR included: otherwise a
+  # sync draft listed by a run for its head keeps an approval its live target does not stand behind (#1636).
+  def test_every_judged_head_is_cleaned_up_as_a_draft
+    text = step_run
+    draft_arm = text[/case "\$ref" in\n\s*([^\n)]+)\)/, 1] or flunk "no draft arm"
+    judged_arm = text[/case "\$base:\$ref" in\n\s*([^\n)]+)\)/, 1] or flunk "no judged arm"
+    judged = judged_arm.split("|").map { |pattern| pattern.split(":", 2).last }.uniq
+    assert_includes judged, "sync/main-into-release-*"
+    assert_empty judged - draft_arm.split("|"), "a judged head that is a draft must get the clean dismissal"
   end
 
   # The full argument lists: the base branch AND the base commit (a shortened call exits 2 before judging, and nothing says so).
