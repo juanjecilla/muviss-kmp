@@ -1,0 +1,163 @@
+name: CodeQL iOS probe
+
+# One-off probe (#580): does CodeQL's Kotlin extractor put any `iosMain` file in
+# its database when Kotlin/Native compiles on macOS? It creates one java-kotlin
+# database, lists the source files in it and stops. It runs no queries and
+# uploads nothing.
+#
+# The job summary carries the answer:
+# - extracted: at least one iosMain file is in the database.
+# - not extracted: none is, although the JVM control compile, traced into the
+#   same database on the same runner, did put its jvmMain files there.
+# - inconclusive (the job fails): the control is missing too, or the
+#   Kotlin/Native compile did not really run.
+on:
+  workflow_dispatch:
+  # TEMPORARY: `workflow_dispatch` only works from the default branch, so this
+  # runs the probe once from its own pull request. The job's `if:` limits it to
+  # that head branch in this repository. Remove before any merge.
+  pull_request:
+    branches: [ develop ]
+    paths:
+      - '.github/workflows/codeql-ios-probe.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  probe:
+    name: Does CodeQL see iosMain?
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.head_ref == 'ci/580-codeql-ios-probe' &&
+      github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Set up JDK 21 (Corretto)
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: corretto
+          java-version: '21'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+        with:
+          cache-read-only: true
+
+      - name: Restore Kotlin/Native toolchain
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.konan
+          key: konan-${{ runner.os }}-${{ hashFiles('gradle/libs.versions.toml', '**/*.gradle.kts') }}
+          restore-keys: |
+            konan-${{ runner.os }}-
+
+      - name: Initialize CodeQL
+        id: init
+        uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        env:
+          # A full database, also on a pull_request run.
+          CODEQL_OVERLAY_DATABASE_MODE: none
+        with:
+          languages: java-kotlin
+          build-mode: manual
+          db-location: ${{ runner.temp }}/codeql-db
+          trap-caching: false
+
+      # $CODEQL_RUNNER is the tracer launcher macOS needs when System Integrity
+      # Protection drops the injected library. It is empty when not needed.
+      - name: Compile Kotlin/Native (iOS simulator)
+        id: native
+        run: |
+          set -o pipefail
+          ${CODEQL_RUNNER:-} ./gradlew compileKotlinIosSimulatorArm64 \
+            --no-daemon --no-build-cache --console=plain --stacktrace \
+            -Dorg.gradle.jvmargs="-Xmx5g -Dfile.encoding=UTF-8" --max-workers=2 \
+            2>&1 | tee "$RUNNER_TEMP/native.log"
+          # A task line with no suffix is a task that really ran.
+          for task in :core:common:compileKotlinIosSimulatorArm64 :app:shared:compileKotlinIosSimulatorArm64; do
+            grep -qx "> Task $task" "$RUNNER_TEMP/native.log" || {
+              echo "::error::$task did not execute."
+              exit 1
+            }
+          done
+
+      - name: List database sources after Kotlin/Native
+        env:
+          DB: ${{ runner.temp }}/codeql-db/java
+        run: |
+          ls "$DB"
+          if [ -d "$DB/src" ]; then
+            (cd "$DB/src" && find . -type f \( -name '*.kt' -o -name '*.java' \)) | sort > "$RUNNER_TEMP/after-native.txt"
+          elif [ -f "$DB/src.zip" ]; then
+            unzip -Z1 "$DB/src.zip" | grep -E '\.(kt|java)$' | sort > "$RUNNER_TEMP/after-native.txt"
+          else
+            : > "$RUNNER_TEMP/after-native.txt"
+          fi
+          wc -l < "$RUNNER_TEMP/after-native.txt"
+
+      # The positive control. jvmMain files can only reach the database from a
+      # JVM compile, so they prove tracing and extraction work on this runner.
+      - name: Control compile (JVM)
+        run: |
+          ${CODEQL_RUNNER:-} ./gradlew :core:common:compileKotlinJvm \
+            --no-daemon --no-build-cache --console=plain --stacktrace
+
+      - name: Finalize the database and report
+        if: ${{ !cancelled() && steps.native.outcome != 'skipped' }}
+        env:
+          CODEQL: ${{ steps.init.outputs.codeql-path }}
+          CODEQL_VERSION: ${{ steps.init.outputs.codeql-version }}
+          DB: ${{ runner.temp }}/codeql-db/java
+          NATIVE_OUTCOME: ${{ steps.native.outcome }}
+        run: |
+          # Finalize fails on a database with no source, which is an answer the
+          # listing below still has to report.
+          "$CODEQL" database finalize "$DB" || echo "::warning::database finalize failed"
+          final="$RUNNER_TEMP/final.txt"
+          if [ -f "$DB/src.zip" ]; then
+            unzip -Z1 "$DB/src.zip" | grep -E '\.(kt|java)$' | sort > "$final" || true
+          elif [ -d "$DB/src" ]; then
+            (cd "$DB/src" && find . -type f \( -name '*.kt' -o -name '*.java' \)) | sort > "$final"
+          else
+            : > "$final"
+          fi
+          touch "$RUNNER_TEMP/after-native.txt"
+
+          count() { grep -c "$1" "$2" || true; }
+          ios=$(count '/src/iosMain/' "$final")
+          jvm=$(count '/src/jvmMain/' "$final")
+          tree=$(git ls-files '*/src/iosMain/*.kt' | wc -l | tr -d ' ')
+
+          if [ "$ios" -gt 0 ]; then verdict="extracted"
+          elif [ "$NATIVE_OUTCOME" = success ] && [ "$jvm" -gt 0 ]; then verdict="not extracted"
+          else verdict="inconclusive"
+          fi
+
+          {
+            echo "## iosMain in a CodeQL database: $verdict"
+            echo
+            echo "CodeQL $CODEQL_VERSION, $(grep '^kotlin = ' gradle/libs.versions.toml), Kotlin/Native compile: $NATIVE_OUTCOME."
+            echo "iosMain \`.kt\` files in the tree: $tree."
+            echo
+            echo "| source set | after Kotlin/Native | final (after JVM control) |"
+            echo "|---|---|---|"
+            for set in iosMain appleMain nativeMain commonMain jvmMain; do
+              echo "| $set | $(count "/src/$set/" "$RUNNER_TEMP/after-native.txt") | $(count "/src/$set/" "$final") |"
+            done
+            echo "| all .kt/.java | $(wc -l < "$RUNNER_TEMP/after-native.txt" | tr -d ' ') | $(wc -l < "$final" | tr -d ' ') |"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+          echo "--- files after Kotlin/Native"; cat "$RUNNER_TEMP/after-native.txt"
+          echo "--- final files"; cat "$final"
+          [ "$verdict" != inconclusive ]
