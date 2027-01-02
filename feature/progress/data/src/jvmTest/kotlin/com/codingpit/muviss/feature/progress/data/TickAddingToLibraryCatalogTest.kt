@@ -379,5 +379,40 @@ class TickAddingToLibraryCatalogTest {
         assertEquals(shown, rig.store.load(listOf(show))[show])
     }
 
+    /**
+     * #1426 review: TMDB lists only S1 and answers 404 for it, so the load succeeds with no seasons and S1 unavailable.
+     * The tick still publishes: S2, delisted since the store was written, goes, and S1 keeps its stored copy through its 404.
+     */
+    @Test
+    fun a_tick_whose_every_listed_season_is_unavailable_still_drops_a_delisted_season() = runTest {
+        val library = StubLibrary(LibraryState.SAVED)
+        val rig = Rig(library, NoNetwork)
+        val storedS1 = season(2)
+        rig.store.save(show, listOf(storedS1, otherSeason(2)))
+        val token = rig.tick.catalogToken(show)
+
+        rig.tick(show, details(emptyList()).copy(unavailableSeasons = setOf(1)), LibraryTick.Single(EpisodeId(show, 1, 2)), token)
+
+        assertEquals(listOf(storedS1), rig.store.load(listOf(show))[show], "S2 is delisted and goes; S1 keeps its stored copy through its 404")
+        assertEquals(listOf(storedS1), rig.cache.catalogs.value[show])
+    }
+
+    /**
+     * #1426 review: an empty season list with nothing unavailable is what a failed stored-catalog read looks like. It must
+     * not publish under a current token, which would replace the stored catalog with nothing.
+     */
+    @Test
+    fun a_tick_that_lists_no_season_and_names_none_unavailable_publishes_nothing() = runTest {
+        val library = StubLibrary(LibraryState.SAVED)
+        val rig = Rig(library, NoNetwork)
+        val stored = listOf(season(2), otherSeason(2))
+        rig.store.save(show, stored)
+        val token = rig.tick.catalogToken(show)
+
+        rig.tick(show, details(emptyList()), LibraryTick.Single(EpisodeId(show, 1, 2)), token)
+
+        assertEquals(stored, rig.store.load(listOf(show))[show], "the stored catalog stands when the details carry no seasons at all")
+    }
+
     private fun otherSeason(number: Int) = Season(number, "S$number", listOf(Episode(EpisodeId(show, number, 1), number, 1, "S${number}E1", airDateEpochDay = today - 2)))
 }

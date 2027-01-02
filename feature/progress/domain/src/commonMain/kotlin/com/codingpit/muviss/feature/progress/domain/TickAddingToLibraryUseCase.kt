@@ -99,8 +99,12 @@ class TickAddingToLibraryUseCase(
             // committed, to the stored copy and the in-memory one. Only a TV title has episodes to publish.
             // The tick is committed by now, so a failed publish is reported and dropped: it must not discard the result
             // Detail's Undo is built from.
-            if (details != null && mediaId.type == MediaType.TV && details.seasons.isNotEmpty()) {
-                runCatching { catalog.publish(mediaId, details.seasons, details.unavailableSeasons, publication) }.reportFailure()
+            if (details != null && mediaId.type == MediaType.TV) {
+                // A season TMDB names as unavailable counts too: when every listed season 404s, the list is empty but the
+                // delisted stored seasons still have to go. An empty list with nothing unavailable publishes nothing.
+                if (details.seasons.isNotEmpty() || details.unavailableSeasons.isNotEmpty()) {
+                    runCatching { catalog.publish(mediaId, details.seasons, details.unavailableSeasons, publication) }.reportFailure()
+                }
             }
         }
         // Detection judges the title as incomplete before the tick: a title this write may add or restore has no
