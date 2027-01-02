@@ -27,9 +27,9 @@ class RetireReleaseWorkflowTest < Minitest::Test
     assert_equal %w[workflow_dispatch], trigger.keys
   end
 
-  def test_the_inputs_are_version_by_ios_never_built_and_dry_run
+  def test_the_inputs_are_the_two_versions_the_two_overrides_and_dry_run
     inputs = trigger.fetch("workflow_dispatch").fetch("inputs")
-    assert_equal %w[by dry_run ios_never_built version], inputs.keys.sort
+    assert_equal %w[accept_not_carried by dry_run ios_never_built version], inputs.keys.sort
     assert inputs["version"]["required"], "version is required"
     assert inputs["by"]["required"], "by is required"
     assert_equal "boolean", inputs["ios_never_built"]["type"]
@@ -37,6 +37,20 @@ class RetireReleaseWorkflowTest < Minitest::Test
     assert_match(/truly lists no build/, inputs["ios_never_built"]["description"])
     assert_equal "boolean", inputs["dry_run"]["type"]
     assert_equal true, inputs["dry_run"]["default"], "a dispatch is a dry run until dry_run is unticked"
+  end
+
+  # The override of the carried-commits check (#1879) names commits, so it cannot accept one the operator has not seen.
+  def test_the_accepted_commits_are_an_optional_list_that_both_jobs_check_and_pass_on
+    input = trigger.fetch("workflow_dispatch").fetch("inputs").fetch("accept_not_carried")
+    assert_equal "string", input["type"]
+    assert_equal "", input["default"]
+    { "retire-dry-run" => "Print what the retirement would do", "retire" => "Retire the version" }.each do |name, title|
+      step = job(name)["steps"].find { |s| s["name"] == title }
+      assert_equal "${{ inputs.accept_not_carried }}", step.dig("env", "ACCEPT_NOT_CARRIED"), name
+      refute_includes step["run"], "inputs.", "#{name}: the input reaches the shell through env only"
+      assert_includes step["run"], '^[0-9a-f]{40}(,[0-9a-f]{40})*$', name
+      assert_includes step["run"], 'ARGS+=("--accept-not-carried=$ACCEPT_NOT_CARRIED")', name
+    end
   end
 
   def test_the_workflow_grants_only_contents_read_and_the_apply_job_issues_write

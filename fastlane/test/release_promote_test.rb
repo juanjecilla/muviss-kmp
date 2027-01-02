@@ -194,6 +194,18 @@ class FakeGit
     (rc_tags(version) + (@remote_by_version || {}).fetch(version, [])).uniq
   end
 
+  # #1879: the commits of a version that its replacement lacks. None unless set; carriage_error makes it unreadable.
+  attr_accessor :not_carried, :carriage_error, :version_branch_deleted
+  attr_reader :compared
+
+  def compare_carriage(version, by)
+    (@compared ||= []) << [version, by]
+    raise @carriage_error if @carriage_error
+
+    ReleaseCarriage::Result.new(version_ref: "release/#{version}", by_ref: "release/#{by}",
+                                branch_deleted: @version_branch_deleted || false, missing: @not_carried || [])
+  end
+
   # #1332: what main carries that the candidate was not built from. [] unless a path is set; drift_error makes it unreadable.
   attr_accessor :drift_paths, :drift_error
 
@@ -1347,10 +1359,134 @@ class ReleasePromotionTest < Minitest::Test
 
   # ---- retire a version that never reached production (#1571) ---------------
 
-  def retire(version, by, ios_never_built: false)
+  def retire(version, by, ios_never_built: false, accept_not_carried: [], apply: true)
     ReleasePromotion.new(github: @github, git: @git, play: @play, sentry: @sentry,
-                         today: Date.new(2026, 12, 15), apply: true, out: @out, ios: @ios)
-                    .retire(version, by, ios_never_built: ios_never_built)
+                         today: Date.new(2026, 12, 15), apply: apply, out: @out, ios: @ios)
+                    .retire(version, by, ios_never_built: ios_never_built, accept_not_carried: accept_not_carried)
+  end
+
+  # ---- the replacement carries every commit of the version (#1879) ----------
+
+  FIRST_SHA = ("a" * 40).freeze
+  SECOND_SHA = ("b" * 40).freeze
+
+  def not_carried(*shas)
+    shas.map { |sha| ReleaseCarriage::Missing.new(sha: sha, subject: "fix: #{sha[0]} (#10)", hint: nil) }
+  end
+
+  def beta_with_a_replacement(missing: [])
+    @github.issues.clear
+    add_version("1.8.0", "beta", "beta_done_on" => "2026-12-06")
+    add_version("1.9.0", "internal")
+    @git.not_carried = missing
+  end
+
+  def assert_nothing_retired
+    assert_equal "beta", state_of("1.8.0")["stage"]
+    refute issue_for("1.8.0")["closed"]
+  end
+
+  def closing_comment
+    @github.calls.select { |kind, *| kind == :close_issue }.map(&:last).last
+  end
+
+  def test_retire_refuses_while_the_replacement_lacks_a_commit_and_names_each
+    beta_with_a_replacement(missing: not_carried(FIRST_SHA, SECOND_SHA))
+    [true, false].each do |apply|
+      error = assert_raises(RuntimeError) { retire("1.8.0", "1.9.0", apply: apply) }
+      assert_match(/1\.9\.0 does not carry 2 commits of 1\.8\.0/, error.message)
+      assert_includes error.message, "#{FIRST_SHA} fix: a (#10)"
+      assert_includes error.message, "--accept-not-carried=#{FIRST_SHA},#{SECOND_SHA}"
+      assert_nothing_retired
+    end
+    assert_equal [["1.8.0", "1.9.0"]] * 2, @git.compared
+  end
+
+  def test_a_refusal_shows_the_forward_to_compare
+    missing = ReleaseCarriage::Missing.new(sha: FIRST_SHA, subject: "fix: a (#10)", hint: "#{SECOND_SHA} forward #10 (#11)")
+    beta_with_a_replacement(missing: [missing])
+    error = assert_raises(RuntimeError) { retire("1.8.0", "1.9.0") }
+    assert_includes error.message, "#{SECOND_SHA} forward #10 (#11)"
+  end
+
+  def test_retire_refuses_when_the_commits_cannot_be_compared_even_with_an_override
+    beta_with_a_replacement
+    @git.carriage_error = ReleaseCarriage::Unreadable.new("git ls-remote exited 128")
+    [[], [FIRST_SHA]].each do |accepted|
+      assert_raises(ReleaseCarriage::Unreadable) { retire("1.8.0", "1.9.0", accept_not_carried: accepted) }
+      assert_nothing_retired
+    end
+  end
+
+  def test_accepting_every_missing_commit_retires_and_the_record_names_them
+    beta_with_a_replacement(missing: not_carried(FIRST_SHA, SECOND_SHA))
+    retire("1.8.0", "1.9.0", accept_not_carried: [SECOND_SHA, FIRST_SHA])
+    assert issue_for("1.8.0")["closed"]
+    assert_equal [FIRST_SHA, SECOND_SHA], state_of("1.8.0")["not_carried"]
+    assert_includes closing_comment, FIRST_SHA
+    assert_includes closing_comment, SECOND_SHA
+    assert_includes @out.string, "accepted as not carried"
+  end
+
+  # A fix pushed between the dry run and the apply is not in the list the operator accepted.
+  def test_accepting_some_of_the_missing_commits_still_refuses_for_the_rest
+    beta_with_a_replacement(missing: not_carried(FIRST_SHA, SECOND_SHA))
+    error = assert_raises(RuntimeError) { retire("1.8.0", "1.9.0", accept_not_carried: [FIRST_SHA]) }
+    assert_match(/does not carry 1 commit of 1\.8\.0/, error.message)
+    assert_includes error.message, "- #{SECOND_SHA}"
+    refute_includes error.message, "- #{FIRST_SHA}"
+    assert_includes error.message, "--accept-not-carried=#{FIRST_SHA},#{SECOND_SHA}", "the whole list a rerun needs"
+    assert_nothing_retired
+  end
+
+  def test_accepting_a_commit_that_is_not_missing_refuses
+    beta_with_a_replacement(missing: not_carried(FIRST_SHA))
+    error = assert_raises(RuntimeError) { retire("1.8.0", "1.9.0", accept_not_carried: [FIRST_SHA, SECOND_SHA]) }
+    assert_match(/#{SECOND_SHA}.*not among/, error.message)
+    assert_nothing_retired
+  end
+
+  def test_a_retirement_with_everything_carried_says_so_and_records_no_exception
+    beta_with_a_replacement
+    retire("1.8.0", "1.9.0")
+    assert_includes @out.string, "release/1.9.0 carries every commit of release/1.8.0"
+    refute state_of("1.8.0").key?("not_carried")
+    assert_includes closing_comment, "its changes ship in 1.9.0. Closed."
+  end
+
+  def test_a_version_read_from_its_tag_says_that_later_commits_cannot_be_seen
+    beta_with_a_replacement
+    @git.version_branch_deleted = true
+    retire("1.8.0", "1.9.0")
+    assert_match(/branch is deleted.*cannot be seen/, @out.string)
+  end
+
+  # The save landed and the close did not. The branch may be gone by then, and the comparison was made before the save.
+  def test_a_recorded_retirement_is_finished_without_comparing_again_and_keeps_its_exceptions
+    beta_with_a_replacement(missing: not_carried(FIRST_SHA))
+    @github.fail_once(:close_issue)
+    assert_raises(RuntimeError) { retire("1.8.0", "1.9.0", accept_not_carried: [FIRST_SHA]) }
+    @git.carriage_error = ReleaseCarriage::Unreadable.new("gone")
+    retire("1.8.0", "1.9.0")
+    assert issue_for("1.8.0")["closed"]
+    assert_includes closing_comment, FIRST_SHA
+  end
+
+  # A run that finished just before the runs were read may have been started by a new commit, so the commits are read after.
+  def test_the_commits_are_compared_after_the_release_candidate_runs_are_read
+    beta_with_a_replacement
+    @github.on_rc_runs = -> { @git.not_carried = not_carried(FIRST_SHA) }
+    assert_raises(RuntimeError) { retire("1.8.0", "1.9.0") }
+    assert_nothing_retired
+  end
+
+  def test_the_override_argument_takes_full_shas_only
+    parse = ->(*args) { ReleasePromotion.accepted_commits(["1.8.0", "1.9.0", *args]) }
+    assert_equal [], parse.call
+    assert_equal [], parse.call("--ios-never-built")
+    assert_equal [FIRST_SHA, SECOND_SHA], parse.call("--accept-not-carried=#{FIRST_SHA},#{SECOND_SHA}")
+    ["--accept-not-carried", "--accept-not-carried=", "--accept-not-carried=all", "--accept-not-carried=aaaaaaa",
+     "--accept-not-carried=#{FIRST_SHA},"].each { |bad| assert_raises(ArgumentError, bad) { parse.call(bad) } }
   end
 
   def test_a_beta_only_version_retires_with_a_truthful_close_and_leaves_the_live_set
