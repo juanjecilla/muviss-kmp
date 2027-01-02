@@ -230,7 +230,8 @@ class SqlDelightCollectionRepository(
      * | Outage refresh (a regular season out) | `updateSnapshotRaisingCounts` | No: `MAX(candidate, stored, ticks)`, candidate 0 when the catalog lacks the season | the provider + catalog; the stored count is read inside the statement |
      * | Add or re-add | `upsert` (INSERT OR REPLACE), then `raiseAiredToSeen` | Replaces a removed row's counts with [snapshotCounts] | a read of the removed row and the ticks |
      * | Tick outran the snapshot | `raiseSnapshotAired` (progress) | No (`WHERE airedEpisodes < :aired`) | the tick's own transaction |
-     * | Sync pull, backup restore | `raiseAiredToSeen` | No (`WHERE airedEpisodes < ticks`) | the ticks, inside the statement |
+     * | Sync pull of a title absent here, backup restore | `upsert` (`RemoteApplier`, `SqlDelightBackupRestorer`) | Inserts the other copy's counts; a winning pulled row keeps the local counts (`applyRemoteUserFields`) | the pulled or restored row, in the pull's or restore's transaction |
+     * | Sync pull, backup restore (after applying) | `raiseAiredToSeen` | No (`WHERE airedEpisodes < ticks`) | the ticks, inside the statement |
      *
      * Concurrency: no refresh reads a stored count before writing one, so two refreshes of one title end with the
      * later statement's answer for a complete one, and never below the other's for an outage one. The one remaining
