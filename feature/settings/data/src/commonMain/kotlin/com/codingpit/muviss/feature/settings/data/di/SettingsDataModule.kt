@@ -101,7 +101,7 @@ val settingsDataModule: Module = module {
         )
     }
     single { DeviceBackupWrites() }
-    // The desktop update notice (#82, ADR 0041). Built everywhere, but only the desktop screen ever asks it anything.
+    // The desktop update notice (#82, ADR 0041). Built everywhere, but only desktop (Settings and app start) ever asks it anything.
     single<UpdateNoticeStore> { SqlDelightUpdateNoticeStore(get(), get(), get(), get()) }
     // Its own client, derived from the shared one and never added to it (ADR 0041): GitHub's status is read by the caller.
     single<LatestReleaseSource> { GitHubLatestRelease(get<HttpClient>().config { expectSuccess = false }) }

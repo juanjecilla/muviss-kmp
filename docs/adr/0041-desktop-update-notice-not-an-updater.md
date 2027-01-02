@@ -16,13 +16,13 @@ It installs nothing.
 - **Desktop only.** Android, iOS and web bind a platform flag that is false, so they show no
   row and make no request. Android and iOS have their own store update paths; web is the
   latest version by definition.
-- **Started when Settings opens, and nowhere else.** Nothing schedules a check at launch or
-  periodically: one starts each time the Settings screen is resumed, and when the switch is
-  turned on. A check that has started can finish after the person leaves Settings. A desktop
-  user who never opens Settings is never asked, which is the cheapest way to keep the request
-  close to what the person is looking at.
+- **Started at app launch, when Settings opens and when the switch is turned on.** All three
+  go through the same use case, so the switch and the once-a-day claim apply to each. Nothing
+  schedules a periodic check: an app left open for days is not asked again until it is
+  restarted or Settings is opened. A check that has started can finish after the person
+  leaves Settings. See the amendment below.
 - **Off by default, no request when off.** The switch is a per-device `appSettings` column
-  (migration `34.sqm`). With it off, nothing reaches the network, not even on launch.
+  (migration `34.sqm`). With it off, nothing reaches the network, at launch or later.
 - **The database is the arbiter, across processes.** Two desktop processes can open one
   profile, and they share only the database file, so every fence is a conditional write
   there. Each claim stores a random token in the row. Off clears it, and Delete all data
@@ -64,6 +64,17 @@ It installs nothing.
 - **Its own HTTP client.** It is derived from the shared base client, never added to it. The
   shared client is also used by the Supabase sync client, and a default header there would
   ride to every host.
+
+## Amendment, 2027-01-02: the check also runs at app launch (#1463)
+
+The first version started a check from Settings only, so a person who turned the switch on
+once and never opened Settings again was never told about a newer release. The owner decided
+to run the same check at desktop launch. Only the moment changes: the switch is still off by
+default, the daily claim is shared with the Settings checks, the request is the same, and a
+failure stays silent to the person. The shell starts it once per launch (not on each return
+to the window); an unexpected failure there is reported through crash reporting and never
+stops the app. This makes a request at a moment the person did not open Settings, which
+`docs/PRIVACY.md` item 4 now says.
 
 ## Why not an updater now
 

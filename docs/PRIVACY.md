@@ -1,6 +1,6 @@
 # Privacy Policy — Muviss
 
-_Last updated: 2026-12-26._
+_Last updated: 2027-01-02._
 
 Muviss is a personal, offline-first tracker for movies and TV shows. There are
 no user accounts, no social features, and no analytics/advertising SDKs. This
@@ -151,9 +151,9 @@ copy is yours, not Muviss's.
    **Delete all data** when you turn the switch back on), and
    only while the switch is on. Turning it off stops a check that has not yet
    made its last look at the switch; one already past that point can still reach
-   GitHub, and its answer is discarded. A check starts only when the Settings screen
-   opens and when you turn the switch on; nothing schedules one at launch or
-   periodically. A check that has started can finish after you leave Settings.
+   GitHub, and its answer is discarded. A check starts only when the app is launched,
+   when the Settings screen opens and when you turn the switch on; nothing schedules
+   one periodically. A check that has started can finish after you leave Settings.
    When a newer version exists, Settings shows a notice that links to its
    download page; the app does not download or install anything. The
    request carries no identifier, no library and no settings: only a generic
