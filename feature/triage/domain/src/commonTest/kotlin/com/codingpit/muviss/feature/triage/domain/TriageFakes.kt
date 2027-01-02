@@ -256,6 +256,20 @@ internal class FakeTriageSnoozeRepository : TriageSnoozeRepository {
         snoozes.value = snoozes.value + (snooze.mediaId to snooze)
     }
 
+    /** Every card [refreshCard] wrote to a standing Snooze, so a test can prove a refresh did or did not happen. */
+    val refreshed = mutableListOf<TriageSnooze>()
+
+    /** When set, [refreshCard] throws, as a full disk or a closed database would. */
+    var failRefresh = false
+
+    override suspend fun refreshCard(snooze: TriageSnooze) {
+        if (failRefresh) error("refresh write failed")
+        val standing = snoozes.value[snooze.mediaId] ?: return
+        if (standing.snoozedAtEpochMs != snooze.snoozedAtEpochMs || standing.dueAtEpochDay != snooze.dueAtEpochDay) return
+        refreshed += snooze
+        snoozes.value = snoozes.value + (snooze.mediaId to standing.withCard(snooze.toSummary()))
+    }
+
     override suspend fun unsnooze(mediaId: MediaId) {
         unsnoozed += mediaId
         snoozes.value = snoozes.value - mediaId

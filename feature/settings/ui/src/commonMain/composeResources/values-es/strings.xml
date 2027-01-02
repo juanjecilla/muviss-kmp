@@ -40,6 +40,10 @@
     <string name="tick_animations_body">Resalta el episodio al marcarlo como visto</string>
     <string name="count_specials">Contar especiales en el progreso</string>
     <string name="count_specials_body">Desactivado: los especiales aparecen en la lista pero no cambian el progreso de la serie. Activado: un especial ya emitido que no has visto mantiene la serie en curso. Se activó solo si ya habías marcado algún especial. Importar especiales nunca lo activa.</string>
+    <string name="show_specials_left">Mostrar series con solo especiales pendientes</string>
+    <string name="show_specials_left_body">Activado: una serie cuyos únicos episodios emitidos sin ver son especiales sigue en Por ver, indicando que quedan especiales. Desactivado: sale de Por ver hasta que se emita un episodio regular nuevo. Requiere activar «Contar especiales en el progreso», porque con esa opción desactivada una serie con todos sus episodios regulares vistos cuenta como vista.</string>
+    <string name="specials_left_in_assistant">Incluir en la lista del asistente</string>
+    <string name="specials_left_in_assistant_body">Permite que un asistente vea en tu lista Por ver las series con solo especiales pendientes. Desactivado por defecto, porque esas series no tienen siguiente episodio y un asistente podría creer que estás al día. Requiere activar «Contar especiales en el progreso» también.</string>
     <string name="swipe_animations">Animaciones al deslizar</string>
     <string name="swipe_animations_body">Las tarjetas salen volando al decidir, y deshacer las trae de vuelta</string>
     <string name="import">Importar</string>
@@ -187,6 +191,8 @@
     <string name="taste_muted_hint">Los géneros que silenciaste en Contenido aparecen desactivados: un género te gusta o está silenciado, nunca las dos cosas.</string>
     <string name="taste_section_formats">Lo que ves</string>
     <string name="taste_section_services">Servicios que usas</string>
+    <string name="taste_more_services">Más servicios</string>
+    <string name="taste_section_more_services">Todos los servicios</string>
     <string name="taste_section_languages">Idiomas que te gustan</string>
     <string name="taste_section_company">Normalmente viendo con</string>
     <string name="taste_format_movie">Películas</string>

@@ -3,6 +3,7 @@ package com.codingpit.muviss.feature.settings.data.di
 import com.codingpit.muviss.core.common.flags.FeatureFlags
 import com.codingpit.muviss.core.common.review.ReviewLedger
 import com.codingpit.muviss.core.database.MuvissDatabase
+import com.codingpit.muviss.core.database.NewRowRegionSource
 import com.codingpit.muviss.core.network.MetadataLocale
 import com.codingpit.muviss.core.network.MutableMetadataLocale
 import com.codingpit.muviss.feature.nextpick.api.NextPickPreferences
@@ -17,6 +18,7 @@ import com.codingpit.muviss.feature.settings.data.DeviceBackupWrites
 import com.codingpit.muviss.feature.settings.data.ExportQueries
 import com.codingpit.muviss.feature.settings.data.GitHubLatestRelease
 import com.codingpit.muviss.feature.settings.data.MutedGenresSession
+import com.codingpit.muviss.feature.settings.data.NewRowRegion
 import com.codingpit.muviss.feature.settings.data.OwnTmdbKeySettings
 import com.codingpit.muviss.feature.settings.data.RegistryImportMediaDetailsSource
 import com.codingpit.muviss.feature.settings.data.SettingsLocaleSync
@@ -28,6 +30,7 @@ import com.codingpit.muviss.feature.settings.data.SqlDelightTasteProfileReposito
 import com.codingpit.muviss.feature.settings.data.SqlDelightUpdateNoticeStore
 import com.codingpit.muviss.feature.settings.data.TmdbExternalIdResolver
 import com.codingpit.muviss.feature.settings.data.TmdbGenreCatalog
+import com.codingpit.muviss.feature.settings.data.TmdbWatchProviderCatalog
 import com.codingpit.muviss.feature.settings.domain.ApplyImportUseCase
 import com.codingpit.muviss.feature.settings.domain.BackupRestorer
 import com.codingpit.muviss.feature.settings.domain.CheckForUpdatesUseCase
@@ -42,6 +45,7 @@ import com.codingpit.muviss.feature.settings.domain.ImportMediaDetailsSource
 import com.codingpit.muviss.feature.settings.domain.ImportParser
 import com.codingpit.muviss.feature.settings.domain.LatestReleaseSource
 import com.codingpit.muviss.feature.settings.domain.LoadGenresUseCase
+import com.codingpit.muviss.feature.settings.domain.LoadServiceCatalogUseCase
 import com.codingpit.muviss.feature.settings.domain.LocalDataEraser
 import com.codingpit.muviss.feature.settings.domain.MutedGenresActions
 import com.codingpit.muviss.feature.settings.domain.ObserveFeedbackLinksUseCase
@@ -66,6 +70,7 @@ import com.codingpit.muviss.feature.settings.domain.TasteProfileRepository
 import com.codingpit.muviss.feature.settings.domain.TraktImportParser
 import com.codingpit.muviss.feature.settings.domain.TvTimeImportParser
 import com.codingpit.muviss.feature.settings.domain.UpdateNoticeStore
+import com.codingpit.muviss.feature.settings.domain.WatchProviderCatalog
 import com.codingpit.muviss.models.GenreKey
 import io.ktor.client.HttpClient
 import kotlinx.coroutines.flow.Flow
@@ -91,16 +96,20 @@ import org.koin.dsl.module
 val settingsDataModule: Module = module {
     single { get<MuvissDatabase>().appSettingsQueries }
     single<SettingsRepository> {
+        // Resolved now, not inside the lambda: a collector still running after Koin closed would call it and throw.
+        val newRowRegion = get<NewRowRegionSource>()
         SqlDelightSettingsRepository(
             get(),
             ExportQueries(get<MuvissDatabase>()),
             get(),
             get(),
             get(),
+            get<MuvissDatabase>(),
             get(),
+            { newRowRegion.region() },
         )
     }
-    single { DeviceBackupWrites() }
+    single { DeviceBackupWrites(get()) }
     // The desktop update notice (#82, ADR 0041). Built everywhere, but only the desktop screen ever asks it anything.
     single<UpdateNoticeStore> { SqlDelightUpdateNoticeStore(get(), get(), get(), get()) }
     // Its own client, derived from the shared one and never added to it (ADR 0041): GitHub's status is read by the caller.
@@ -110,16 +119,23 @@ val settingsDataModule: Module = module {
     single { MutedGenresSession() }
     single<GenreCatalog> { TmdbGenreCatalog(get(), get()) }
     factory { LoadGenresUseCase(get()) }
-    single<SettingsApi> { DefaultSettingsApi(get(), get(), get(), get()) }
+    single<WatchProviderCatalog> { TmdbWatchProviderCatalog(get(), get()) }
+    factory { LoadServiceCatalogUseCase(get()) }
+    single<SettingsApi> { DefaultSettingsApi(get(), get(), get(), get(), get()) }
     single<BackupRestorer> { SqlDelightBackupRestorer(get(), get(), get()) }
-    single<LocalDataEraser> { SqlDelightLocalDataEraser(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
+    single<NewRowRegionSource> { NewRowRegion(get()) }
+    single<LocalDataEraser> {
+        // Resolved now, not inside the lambda: a collector still running after Koin closed would call it and throw.
+        val newRowRegion = get<NewRowRegionSource>()
+        SqlDelightLocalDataEraser(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), newRowRegion = { newRowRegion.region() })
+    }
     single<TmdbKeyApi> { OwnTmdbKeySettings(get()) }
     single<TasteProfileRepository> { SqlDelightTasteProfileRepository(get<MuvissDatabase>().tasteProfileQueries, get(), get()) }
     factory { ObserveTasteProfileUseCase(get(), mutedGenreKeys(get())) }
     factory { SetTasteItemUseCase(get(), mutedGenreKeys(get())) }
-    single<TasteProfileApi> { DefaultTasteProfileApi(get(), get()) }
+    single<TasteProfileApi> { DefaultTasteProfileApi(get(), get(), get()) }
     factory { DeleteAllDataUseCase(get()) }
-    single<FeatureFlags> { AppSettingsFeatureFlags(get(), get(), get(), get()) }
+    single<FeatureFlags> { AppSettingsFeatureFlags(get(), get(), get(), get(), get(), get()) }
     single<NextPickPreferences> { AppSettingsNextPickPreferences(get(), get(), get()) }
 
     single { MutableMetadataLocale() } bind MetadataLocale::class

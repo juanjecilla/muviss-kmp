@@ -78,7 +78,7 @@ internal class CountingMetadata(
     override suspend fun summary(id: MediaId): MediaSummary = error("summary is not used by this test")
     override suspend fun details(id: MediaId): MediaDetails = error("a pick reads the library, not TMDB details")
 
-    override suspend fun discoverFiltered(type: MediaType, page: Int, filters: DiscoverFilters): PagedResult<MediaSummary> {
+    override suspend fun discoverFiltered(type: MediaType, page: Int, filters: DiscoverFilters, fresh: Boolean): PagedResult<MediaSummary> {
         count("discover")
         return PagedResult(discover[type].orEmpty(), page = page, totalPages = 1)
     }
@@ -103,6 +103,21 @@ internal class CountingMetadata(
         count("watch")
         return WatchProviders(flatrate = flatrateOf(id).map { WatchProvider(id = it, name = "provider $it") })
     }
+
+    /**
+     * Counted once per type and region, as TMDB's catalogue cache answers the repeats in a process. The double is
+     * built per pick, so every pick starts cold: a test that expects a warm cache must make its first call elsewhere.
+     */
+    override suspend fun watchProviderCatalog(type: MediaType, region: String): List<WatchProvider> {
+        val key = "${type.name}:$region"
+        if (key !in catalogues) {
+            count("catalogue")
+            catalogues[key] = emptyList()
+        }
+        return catalogues.getValue(key)
+    }
+
+    private val catalogues = mutableMapOf<String, List<WatchProvider>>()
 }
 
 /** The cache the fill writes and the lookup reads, keyed by title and holding one region's answer, as the real cache does. */

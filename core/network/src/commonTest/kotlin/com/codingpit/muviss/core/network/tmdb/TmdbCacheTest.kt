@@ -1,5 +1,6 @@
 package com.codingpit.muviss.core.network.tmdb
 
+import com.codingpit.muviss.core.network.DiscoverFilters
 import com.codingpit.muviss.models.MediaType
 import com.codingpit.muviss.models.MetadataError
 import io.ktor.client.engine.mock.respond
@@ -163,6 +164,19 @@ class TmdbCacheTest {
 
         fixture.provider.discover(MediaType.MOVIE, 1, null, emptySet(), fresh = true)
         assertEquals(2, fixture.requests.size)
+    }
+
+    // The explicit "On my services" shelf refresh (#1136) asks through discoverFiltered; the same bypass must reach it.
+    @Test
+    fun a_fresh_discover_filtered_reaches_tmdb_past_a_warm_in_memory_entry() = runTest {
+        val fixture = warmFixture(ONE_RESULT_PAGE)
+
+        fixture.provider.discoverFiltered(MediaType.MOVIE, 1, DiscoverFilters())
+        fixture.provider.discoverFiltered(MediaType.MOVIE, 1, DiscoverFilters())
+        assertEquals(1, fixture.requests.size, "a plain filtered browse is served from the in-memory cache")
+
+        fixture.provider.discoverFiltered(MediaType.MOVIE, 1, DiscoverFilters(), fresh = true)
+        assertEquals(2, fixture.requests.size, "a fresh filtered browse reaches TMDB past the warm entry")
     }
 
     @Test

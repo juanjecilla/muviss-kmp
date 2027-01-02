@@ -1595,9 +1595,12 @@ requires the approval and the checks, and GitHub refuses the merge without them.
   dismissed by hand); a person merging a moved head by hand is the open case.
 - **The same App approves green Dependabot PRs** (`dependabot-approve.yml`,
   from the same environment). It runs when CI or PR guards completes, and
-  approves only a PR Dependabot opened whose required checks are green on the
-  commit it is pinned to. It does not wait for the other workflow: a required
-  check that has not reported yet is not waited for (#1385). Merging is still
+  approves only a PR Dependabot opened, and only once CI and PR guards have each
+  finished green on the commit it is pinned to (their latest `pull_request` run for
+  that commit whose actor is Dependabot, which a re-run keeps: a run started by
+  someone labelling or editing the PR cannot start the approval again when it
+  completes, so it is not the one waited on). A run still pending is not waited for here: its own
+  completion starts this workflow again (#1385). Merging is still
   gated by the required checks, and it never merges.
   A Dependabot branch that a bot commit changed (checksums, worker lockfiles)
   waits for a person. Not yet run on a real bump.
@@ -1789,7 +1792,7 @@ ivy repository, so it is an ordinary artifact to Gradle).
 
   **Coverage:** CI's `web-distribution` job builds the production Wasm on Linux x86_64 only. Each leg runs the Binaryen optimize task, so the legs resolve the macOS arm64, Linux x86_64 and Windows x86_64 Binaryen archives. macOS x86_64 is a CI host only for the Intel macOS leg (#1157), which runs the Wasm lane alone (`UPDATE_VERIFICATION_LANES=wasm`) and verifies its downloads in a run without `--write-verification-metadata`. Linux aarch64 is not a CI host. On each, two runs were made once by hand, with strict verification from an empty Gradle home (#859). The first was `:app:webApp:wasmJsBrowserDistribution`, which downloaded and verified Binaryen 130 and Node 26.2.0. On macOS x86_64 (an x86_64 JDK under Rosetta) it built the distribution. In the linux/arm64 container the distribution task was up to date from an earlier run in the same build directory, so that run verified both downloads but did not execute the optimizer. The second was `:kotlinNodeJsSetup :kotlinNpmInstall :app:webApp:jsBrowserDevelopmentWebpack`, which downloaded and verified Node 24.16.0, ran npm install and built the JS bundle. The extracted binary reports `v24.16.0` on each host. No test or lint task ran on either host. The manual block below only compares digests with the publisher's and does not build with them.
 
-  **Pins:** `scripts/gradle/hand-verified-pins.txt` records the Kotlin version and the tool versions those checksums were checked against. `check-hand-verified.py` runs in CI (`scripts/gradle/test/verification-test.sh`) and at the end of `update-verification.sh`. It fails when the pins' `kotlin` line differs from `gradle/libs.versions.toml`, or when a hand-verified checksum's version is not in the pins. It compares version strings only. It does not check that the pinned versions are the ones the plugin downloads, or that a pinned version has entries for the hosts outside CI (#1401).
+  **Pins:** `scripts/gradle/hand-verified-pins.txt` records the Kotlin version and the tool versions those checksums were checked against. `check-hand-verified.py` runs in CI (`scripts/gradle/test/verification-test.sh`) and at the end of `update-verification.sh`. It fails when the pins' `kotlin` line differs from `gradle/libs.versions.toml`, when a hand-verified checksum's version is not in the pins, or when a pinned Binaryen or Node version has no checksum for the two hosts no regeneration leg covers (Binaryen `x86_64-macos` and `aarch64-linux`, Node `darwin-x64` and `linux-arm64`; any origin counts, so the Intel macOS leg's own entry passes, #1401). It compares version strings only. It does not check that the pinned versions are the ones the plugin downloads.
 
   **Host requirement:** a bare Linux image needs `libatomic1` (apt) for Node 26.2.0's Wasm tooling, on both aarch64 and x86_64. Without it the checksum passes and the run fails at execution (`libatomic.so.1`, #870, #874). GitHub's ubuntu runners have it.
 
@@ -1882,7 +1885,7 @@ ivy repository, so it is an ordinary artifact to Gradle).
   from the file the previous one wrote: some artifacts are chosen by the host (aapt2,
   Skiko's runtime, the Kotlin/Native toolchain), and the iOS lanes only resolve on
   macOS. It only adds, and it fails, naming the entry, when its write run changed what an
-  existing checksum trusts (an `also-trust` added or a value replaced, #1402). `--prune` first removes the hand-verified checksums whose version
+  existing checksum trusts (an `also-trust` added or a value replaced, #1402). A new entry has no pin to compare with, so its write run trusts whatever it downloaded: only the Intel macOS leg adds a strict pass after its write run (`verify_wasm_downloads`, #1265). For the other legs the decision is that the regular CI builds, which run in strict verification mode, are the backstop: a wrong new entry fails the next PR's build rather than the regeneration. `--prune` first removes the hand-verified checksums whose version
   the pins do not list (`check-hand-verified.py --prune`), then drops every checksum
   Gradle wrote (through `scripts/gradle/strip-generated-checksums.py`). It keeps only the
   hand-verified entries for pinned versions, so the host order is mandatory after a
@@ -1899,8 +1902,13 @@ ivy repository, so it is an ordinary artifact to Gradle).
   `.github/workflows/gradle-verification.yml` runs the script on `dependabot/gradle/*`
   PRs and pushes the new checksums as a commit, so a reviewer reads the added lines.
   A bump that moves Kotlin fails the macOS leg at the script's final check, after
-  Gradle has written the checksums but before the upload, so nothing is pushed and CI's
-  `verification-test.sh` fails too. Follow "After a Kotlin bump" on its branch, then
+  Gradle has written the checksums. Any failure of the regenerate step (the hand-verified
+  check, a test, a timeout) still uploads the leg's metadata and lock artifacts
+  (`if: always()` in `gradle-verification-leg.yml`, #1401), with one day's retention. The
+  leg fails and the legs after it do not run, so nothing is pushed, and CI's
+  `verification-test.sh` fails too. The artifact is not a verified result, and a dispatch
+  does not reuse it: it regenerates from the branch head. So it helps only as a file to
+  download by hand within that day; follow "After a Kotlin bump" on the branch, then
   regenerate with a dispatch (#1401).
   The legs that run the build hold no secrets; a separate job with an App token
   scoped to `contents: write` commits the result and runs no repository code. It

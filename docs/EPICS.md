@@ -401,7 +401,7 @@ Added 2026-10-17 from a grilling session. **ADR 0032**; vocabulary in `CONTEXT.m
 - Offline: backlog only, and the screen says so. No implicit learning in v1.
 - **Day basis (#656).** The once-a-day rule and Snooze due days count the person's **local** day (`localTodayEpochDay`, `:core:common`). Aired comparisons still count UTC days and move together in #675, because the stored aired count and the `seen <= aired` invariant depend on them. A Snooze due day written before #656 is at most one day off, once.
 
-**Sub-issues.** #397 Completion detection · #398 Pick Session domain · #399 pick engine · #400 UI, completion sheet, entry points · #401 result presentations · #402 Taste Profile · #403 Settings · #404 AI ranker spike · #405 follow-up: learn from outcomes · #406 follow-up: Taste Profile feeds For you and Triage. Raised by the #404 research (`docs/research/next-pick-ai.md`, rules stay for v1): #594 measure the on-device Gemma option (the remainder of #404), #595 make `PickRanker` suspend and enforce its output in `PickEngine`.
+**Sub-issues.** #397 Completion detection · #398 Pick Session domain · #399 pick engine · #400 UI, completion sheet, entry points · #401 result presentations · #402 Taste Profile · #403 Settings · #404 AI ranker spike · #405 follow-up: learn from outcomes · #406 follow-up: Taste Profile feeds For you and Triage. #406 is decided for For you only: with fewer than three library seeds, the liked genres add taste picks after the library answers (`TasteForYou`, cached per genre in `discoverCache`); Triage is unchanged. What is left (Triage, blend weights, languages/services/formats as signals, genre choice, threshold) is #1347. Raised by the #404 research (`docs/research/next-pick-ai.md`, rules stay for v1): #594 measure the on-device Gemma option (the remainder of #404), #595 make `PickRanker` suspend and enforce its output in `PickEngine`.
 
 **Order.** #397 and #398 first and in parallel; #399 needs #398; #402 can start with #398 (claim its `.sqm` number when the branch opens); #400, #401 and #403 after #399.
 
@@ -690,15 +690,35 @@ Added 2026-10-19 from a grilling session. **ADR 0035**; vocabulary in `CONTEXT.m
 
 **Schema claim: `33.sqm` (fixture `34.db`)**, taking a v33 database to v34: `appSettings.countSpecialsTowardProgress`, per device, default off. `30`-`32` have landed on develop (#853, #785, the triage undo), so the chain is whole; `33` was the next free number when #938 merged develop in, and the number should be re-checked before merging. Specials load from TMDB on their own request (`TmdbProvider`) and are counted by choice at read time only (`SpecialsCounting`, ADR 0038). Follow-ups are issues.
 
-**#842, the "specials left" Watch Next row (ADR 0038 amended):** a title whose only unseen aired episodes are specials stays in Watch Next with no next episode and `WatchNextItem.hasOnlySpecialsLeft` set, rendered as its own row state on the Progress tab, the Android widget and the iOS widget. The Android AppFunctions list still leaves those titles out (its own follow-up issue). Device checks of the three renderings are tracked in the follow-up issue.
+## Sync follow-up: an explicit rewatch survives the duplicate merge (#1680, ADR 0013's second amendment)
+
+**Schema claim: `37.sqm` (fixture `38.db`)**, taking a v37 database to v38: `episodePlay.rewatch` and `episodePlay.merged` (#1709). `34.sqm` (#1350), `35.sqm` (#1354) and `36.sqm` (#1487) merged first, and `38.db` was regenerated over them. Supabase claim: `20261222000000_episode_play_rewatch.sql`, after every migration in an open PR (the latest is #1354's `20261205000000`). Re-check both before merging.
+
+**Migration claim (#842, PR #1487).** `36.sqm` (schema v37, fixture `37.db`), taking a v36 database to v37: `appSettings.showSpecialsLeft` and `appSettings.specialsLeftInAssistant` (two `appSettings` columns with defaults). Device Backup restores both with the database, except that `MuvissBackupAgent.onRestoreFinished` turns the assistant switch off on the restored phone (#1977). It fails closed by construction (#2011): the assistant uses the switch only once this install has confirmed it, recorded in `noBackupFilesDir` (never backed up). An app start without that record turns the switch off and then writes it, so a restored phone never has it. `34.sqm` and `35.sqm` are on develop (#1350, #1354), so `36` was the next free number when the branch was rebuilt on develop. Re-check it before merging.
+
+**#842, the "specials left" Watch Next row (ADR 0038 amended):** a title whose only unseen aired episodes are specials stays in Watch Next with no next episode and `WatchNextItem.hasOnlySpecialsLeft` set, rendered as its own row state on the Progress tab, the Android widget and the iOS widget. The Android AppFunctions list leaves those titles out by default; with the assistant switch on (Android 16 and later) it includes them, with `specialsLeft` set (ADR 0039, #1459). Two settings decide what reaches these lists. With "Count specials toward progress" off, a title whose regular episodes are all seen counts as watched and never enters Watch Next, so the assistant switch cannot add it. With "Show titles with only specials left" off, the Progress tab and both widgets hide the row; the assistant list is governed by its own switch. Device checks of the three renderings are tracked in the follow-up issue.
 
 ## EPIC 701 — Android AppFunctions — issue #701 (ADR 0039)
 
 Let a system agent read and update the library without opening the app (`androidx.appfunctions` 1.0.0, Android 16+). Nine functions: reads, and silent progress writes plus the user's own favorite and rating; no destructive ones. Code lives in `:app:androidApp`; no schema change. ADR **0039** is claimed here (0038 is taken by #938, merged). Follow-ups: #1114 device checks (debug and minified release, `app_metadata.xml`); #1115 the tick could pass the snapshot's aired count (ADR 0037), resolved by #1126: a progress write raises the stored count in the same transaction; #1116 (move to the current `androidx.appfunctions` release) is resolved: the library is at 1.0.0 and this PR closes the issue; #1060 landing copy, once the platform leaves private preview.
 
+## Schema claims in flight (checked 2026-12-28 against develop and every open PR)
+
+Develop's highest migration is `37.sqm` (fixture `38.db`): `34.sqm` (#1350), `35.sqm` (#1354), `36.sqm` (#1487) and `37.sqm` (#1709) are merged. Three open PRs hold the next three numbers, each unique, each file naming its predecessors. Migrations are numbered contiguously, and `verifyMigrations` reports `Gap in migrations detected` on any branch whose lower numbers are not on develop yet. So the three land **in this order**: `38` (#1764), then `39` (#1788), then `40` (#1838). Each PR must be updated from develop after its predecessor merges and its fixture regenerated (`generateCommonMainMuvissDatabaseSchema`), because the fixture it carries was generated without the predecessors' `.sq` columns. #1353 tracks the order.
+
+| N | Fixture | PR | What it adds | Base / stacked on |
+|---|---|---|---|---|
+| 38 | `39.db` | #1764 | `lineupCache` (EPIC 54, #1132) | #1455 > #1312 > #1302 (queued; #1287 and #1272 are merged), no migration of their own; #1768 and its shelf PRs stack on it |
+| 39 | `40.db` | #1788 | seven Discover category switches (EPIC 56, #1134) | #1768 > #1764 |
+| 40 | `41.db` | #1838 | `appSettings.updateDismissedVersion` (#1464) | #1456 (no migration; #1350 is merged) |
+
+The next free number for a new branch is **41**.
+
+Five more open PRs still carry a copy of a migration that develop already holds, because their branches predate the merge: #1998 and #1713 carry `36.sqm` (the #1487 file), #1997 carries `34.sqm` and `35.sqm` (the #1350 and #1354 files), #1838 carries `34.sqm` besides its own `40.sqm`, and #1816 carries `37.sqm` (the #1709 file). They are not claims on a free number. Rebasing onto develop keeps develop's file, so an owner discards the already-merged copy rather than renumbering it. Re-adding a merged file under a new number fails with a duplicate-column error when it is applied to the fixture (`38.db` for `36.sqm` and `37.sqm`). Renumber only a migration that is distinct from develop's, to the next free number, and until the copy is dropped its `verifyMigrations` check does not pass.
+
 ## EPICs 54-57 — Discover Lineup, chip search, Personalization, Criterion (added 2026-11-28)
 
-From one grilling session. Spec: `docs/proposals/discover-lineup.md`; **ADR 0040** (served static file, deployed from develop); later backend: `docs/proposals/lineup-backend.md`. Not built. No migration number is reserved.
+From one grilling session. Spec: `docs/proposals/discover-lineup.md`; **ADR 0040** (served static file, deployed from develop); later backend: `docs/proposals/lineup-backend.md`. Not built. Migration `38` is claimed by #1764 and migration `39` by #1788 (EPIC 56's seven Discover category switches), as the schema claims table above records; no other migration number is reserved here.
 
 - **EPIC 54 (#1132) — Discover Lineup.** Server-published, schedulable shelves with seven source kinds, `lineupUrl`, offline copy. First.
 - **EPIC 55 (#1133) — Chip search.** People, keywords, collections and studios as chips over `/discover`. After 54.

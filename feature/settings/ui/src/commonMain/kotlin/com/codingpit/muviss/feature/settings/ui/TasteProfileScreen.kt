@@ -31,6 +31,7 @@ import com.codingpit.muviss.feature.settings.ui.generated.resources.taste_format
 import com.codingpit.muviss.feature.settings.ui.generated.resources.taste_format_series
 import com.codingpit.muviss.feature.settings.ui.generated.resources.taste_genres_offline
 import com.codingpit.muviss.feature.settings.ui.generated.resources.taste_genres_retry
+import com.codingpit.muviss.feature.settings.ui.generated.resources.taste_more_services
 import com.codingpit.muviss.feature.settings.ui.generated.resources.taste_muted_hint
 import com.codingpit.muviss.feature.settings.ui.generated.resources.taste_profile_body
 import com.codingpit.muviss.feature.settings.ui.generated.resources.taste_profile_title
@@ -39,12 +40,14 @@ import com.codingpit.muviss.feature.settings.ui.generated.resources.taste_sectio
 import com.codingpit.muviss.feature.settings.ui.generated.resources.taste_section_genres_movies
 import com.codingpit.muviss.feature.settings.ui.generated.resources.taste_section_genres_tv
 import com.codingpit.muviss.feature.settings.ui.generated.resources.taste_section_languages
+import com.codingpit.muviss.feature.settings.ui.generated.resources.taste_section_more_services
 import com.codingpit.muviss.feature.settings.ui.generated.resources.taste_section_services
 import org.jetbrains.compose.resources.StringResource
 import org.jetbrains.compose.resources.stringResource
 
 const val TASTE_PROFILE_LIST_TAG = "tasteProfileList"
 const val TASTE_GENRES_RETRY_TAG = "tasteGenresRetry"
+const val TASTE_MORE_SERVICES_TAG = "tasteMoreServices"
 
 /** Test tag of one chip, `tasteOption-<KIND>-<value>`, so a test can find and tap a specific item. */
 fun tasteOptionTag(option: TasteOption): String = "tasteOption-${option.item.id}"
@@ -52,7 +55,13 @@ fun tasteOptionTag(option: TasteOption): String = "tasteOption-${option.item.id}
 @Composable
 fun TasteProfileScreen(viewModel: TasteProfileViewModel, onBack: () -> Unit) {
     val state by viewModel.state.collectAsStateWithLifecycle()
-    TasteProfilePage(state = state, onToggle = viewModel::onToggle, onRetryGenres = viewModel::retryGenres, onBack = onBack)
+    TasteProfilePage(
+        state = state,
+        onToggle = viewModel::onToggle,
+        onRetryGenres = viewModel::retryGenres,
+        onBack = onBack,
+        onMoreServices = viewModel::onMoreServices,
+    )
 }
 
 /**
@@ -60,19 +69,31 @@ fun TasteProfileScreen(viewModel: TasteProfileViewModel, onBack: () -> Unit) {
  * bar, so the list opens on the body text.
  */
 @Composable
-fun TasteProfilePage(state: TasteProfileUiState, onToggle: (TasteOption) -> Unit, onRetryGenres: () -> Unit, onBack: () -> Unit) {
+fun TasteProfilePage(
+    state: TasteProfileUiState,
+    onToggle: (TasteOption) -> Unit,
+    onRetryGenres: () -> Unit,
+    onBack: () -> Unit,
+    onMoreServices: () -> Unit = {},
+) {
     Scaffold(
         // ScreenInsets already pads the NavHost; see MuvissTopBar.
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = { MuvissTopBar(title = stringResource(Res.string.taste_profile_title), onBack = onBack) },
     ) { padding ->
-        TasteProfileContent(state, onToggle, onRetryGenres, Modifier.padding(padding))
+        TasteProfileContent(state, onToggle, onRetryGenres, onMoreServices, Modifier.padding(padding))
     }
 }
 
 /** Stateless so screenshots and tests render exactly what ships. */
 @Composable
-fun TasteProfileContent(state: TasteProfileUiState, onToggle: (TasteOption) -> Unit, onRetryGenres: () -> Unit = {}, modifier: Modifier = Modifier) {
+fun TasteProfileContent(
+    state: TasteProfileUiState,
+    onToggle: (TasteOption) -> Unit,
+    onRetryGenres: () -> Unit = {},
+    onMoreServices: () -> Unit = {},
+    modifier: Modifier = Modifier,
+) {
     if (state.loading) {
         Column(modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
             CircularProgressIndicator(Modifier.padding(top = MuvissSpacing.xxl))
@@ -103,6 +124,17 @@ fun TasteProfileContent(state: TasteProfileUiState, onToggle: (TasteOption) -> U
         }
         chipSection(Res.string.taste_section_formats, state.formats, onToggle)
         chipSection(Res.string.taste_section_services, state.services, onToggle)
+        if (state.moreServices.isNotEmpty()) {
+            if (state.moreServicesOpen) {
+                chipSection(Res.string.taste_section_more_services, state.moreServices, onToggle)
+            } else {
+                item {
+                    TextButton(onClick = onMoreServices, modifier = Modifier.testTag(TASTE_MORE_SERVICES_TAG)) {
+                        Text(stringResource(Res.string.taste_more_services))
+                    }
+                }
+            }
+        }
         chipSection(Res.string.taste_section_languages, state.languages, onToggle)
         chipSection(Res.string.taste_section_company, state.companies, onToggle)
     }

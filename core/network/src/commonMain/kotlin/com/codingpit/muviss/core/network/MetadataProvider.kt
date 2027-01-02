@@ -12,6 +12,7 @@ import com.codingpit.muviss.models.PersonDetails
 import com.codingpit.muviss.models.PersonId
 import com.codingpit.muviss.models.SourceId
 import com.codingpit.muviss.models.TitleImages
+import com.codingpit.muviss.models.WatchProvider
 import com.codingpit.muviss.models.WatchProviders
 
 /**
@@ -42,8 +43,11 @@ interface MetadataProvider {
      *
      * Only [MetadataError][com.codingpit.muviss.models.MetadataError] is thrown, as every other call on this
      * interface does, so a caller can keep a stored copy on any failure without special-casing.
+     *
+     * Defaults to [details]' summary, so a provider written before this method keeps compiling; it costs the
+     * full page's requests there. [TmdbProvider] overrides it with the one-request version.
      */
-    suspend fun summary(id: MediaId): MediaSummary
+    suspend fun summary(id: MediaId): MediaSummary = details(id).summary
 
     /**
      * Popularity-sorted browse for [type], optionally narrowed to one of [genres]' ids. [excludedGenreIds]
@@ -64,13 +68,21 @@ interface MetadataProvider {
      * That browse takes one genre, so with several it narrows to the first rather than dropping the
      * genre constraint: a smaller page inside the selection, never titles outside it.
      */
-    suspend fun discoverFiltered(type: MediaType, page: Int = 1, filters: DiscoverFilters): PagedResult<MediaSummary> = discover(type, page, filters.genreIds.firstOrNull(), filters.excludedGenreIds)
+    suspend fun discoverFiltered(type: MediaType, page: Int = 1, filters: DiscoverFilters, fresh: Boolean = false): PagedResult<MediaSummary> = discover(type, page, filters.genreIds.firstOrNull(), filters.excludedGenreIds, fresh)
 
     /** Localized genre list for [type], used to populate discover's filter chips. */
     suspend fun genres(type: MediaType, fresh: Boolean = false): List<Genre> = emptyList()
 
     /** Streaming/rent/buy availability for [id] in [region] (ISO 3166-1 alpha-2). */
     suspend fun watchProviders(id: MediaId, region: String): WatchProviders = WatchProviders()
+
+    /**
+     * The streaming services the source lists for [type] in [region] (ISO 3166-1 alpha-2), in the source's
+     * own order, most common first (#585). The Taste Profile editor offers these as its service choices, so
+     * they are the services a person can actually have, not a list typed in. Defaults to empty, which a caller
+     * reads as "no catalogue here" and answers with its own fixed list.
+     */
+    suspend fun watchProviderCatalog(type: MediaType, region: String): List<WatchProvider> = emptyList()
 
     /** Titles the source recommends alongside [id] (EPIC 16's "More like this"), paged. */
     suspend fun recommendations(id: MediaId, page: Int = 1, fresh: Boolean = false): PagedResult<MediaSummary> = PagedResult(emptyList(), page = page, totalPages = page)

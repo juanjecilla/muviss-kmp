@@ -134,5 +134,7 @@ private const val RESULT_ROW_LABEL = "Result"
 /**
  * The section is a switch and two pickers over a Compose scroll; the same text-edge tolerance as the
  * Settings golden. Ubuntu's heavier glyphs are measured by CI, not here: a failure reports the share.
+ * CI measured the Your taste frame at 4.491% light, 4.642% dark after the specials copy grew (#1487, run
+ * 51902140736), so the tolerance sits about 1.2x above that.
  */
-private const val SECTION_TOLERANCE = 0.04
+private const val SECTION_TOLERANCE = 0.06

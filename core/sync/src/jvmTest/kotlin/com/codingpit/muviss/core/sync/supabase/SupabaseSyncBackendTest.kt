@@ -4,11 +4,13 @@ import com.codingpit.muviss.core.common.AppClock
 import com.codingpit.muviss.core.sync.CollectionEntryChange
 import com.codingpit.muviss.core.sync.OAuthProvider
 import com.codingpit.muviss.core.sync.ServerEntitlement
+import com.codingpit.muviss.core.sync.SyncAccountMovedException
 import com.codingpit.muviss.core.sync.SyncBackendId
 import com.codingpit.muviss.core.sync.SyncChangeSet
 import com.codingpit.muviss.core.sync.SyncFailureReason
 import com.codingpit.muviss.core.sync.SyncSession
 import com.codingpit.muviss.core.sync.SyncSessionStore
+import com.codingpit.muviss.core.sync.SyncTable
 import com.codingpit.muviss.core.sync.SyncWriteRefusedException
 import com.codingpit.muviss.core.testing.FakeClock
 import com.codingpit.muviss.core.testing.FakeSupabaseServer
@@ -502,6 +504,58 @@ class SupabaseSyncBackendTest {
         val deletions = requests.filter { it.url.encodedPath == "/functions/v1/delete-account" }
         assertEquals(listOf("Bearer expired-token"), deletions.map { it.headers[HttpHeaders.Authorization] })
         assertEquals("user-2", backend.session.first()?.userId, "the account that signed in stays signed in")
+    }
+
+    @Test
+    fun a_push_bound_to_an_account_sends_nothing_once_another_account_holds_the_session() = runTest {
+        // The engine checked the account at the start of the cycle; a sign-in landed before this request.
+        val other = sessionExpiringAt(null).copy(userId = "user-2", accessToken = "other-token")
+        val (backend, requests) = backend(InMemorySessionStore(other), FakeClock(1_000L)) { respond("", HttpStatusCode.Created) }
+
+        val result = backend.pushAs("user-1", oneDirtyEntry)
+
+        assertIs<SyncAccountMovedException>(result.exceptionOrNull())
+        assertTrue(requests.none { it.url.encodedPath.startsWith("/rest/v1/") }, "nothing was sent with the other account's token")
+        assertEquals("user-2", backend.session.first()?.userId, "the account that signed in stays signed in")
+    }
+
+    @Test
+    fun a_push_retried_after_a_401_never_carries_another_accounts_token() = runTest {
+        // Another account signs in while the first request is out, then that request is a 401: the retry
+        // would otherwise renew to the session now stored, and write this device's rows into that account.
+        val store = InMemorySessionStore(sessionExpiringAt(null))
+        lateinit var backend: SupabaseSyncBackend
+        val (created, requests) = backend(store, FakeClock(1_000L)) { request ->
+            when {
+                request.url.encodedPath.endsWith("/auth/v1/token") -> jsonOk(
+                    """{"access_token":"other-token","refresh_token":"other-refresh","expires_in":3600,"user":{"id":"user-2","email":"other@example.com"}}""",
+                )
+
+                else -> {
+                    backend.beginOAuth(OAuthProvider.GITHUB, REDIRECT)
+                    backend.completeOAuth("auth-code").getOrThrow()
+                    respond("""{"error":"unauthorized"}""", HttpStatusCode.Unauthorized)
+                }
+            }
+        }
+        backend = created
+
+        val result = backend.pushAs("user-1", oneDirtyEntry)
+
+        assertIs<SyncAccountMovedException>(result.exceptionOrNull())
+        val upserts = requests.filter { it.url.encodedPath.startsWith("/rest/v1/") }
+        assertEquals(listOf("Bearer expired-token"), upserts.map { it.headers[HttpHeaders.Authorization] })
+    }
+
+    @Test
+    fun a_pull_bound_to_an_account_reads_nothing_once_another_account_holds_the_session() = runTest {
+        val other = sessionExpiringAt(null).copy(userId = "user-2", accessToken = "other-token")
+        val (backend, requests) = backend(InMemorySessionStore(other), FakeClock(1_000L)) { jsonOk("[]") }
+
+        val result = backend.pullAs("user-1", emptyMap(), SyncTable.entries.toSet()) { }
+
+        assertIs<SyncAccountMovedException>(result.exceptionOrNull())
+        assertTrue(requests.none { it.url.encodedPath.startsWith("/rest/v1/") }, "nothing was read with the other account's token")
     }
 
     @Test

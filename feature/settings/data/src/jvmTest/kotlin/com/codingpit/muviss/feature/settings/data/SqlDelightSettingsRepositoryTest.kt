@@ -6,6 +6,7 @@ import app.cash.sqldelight.async.coroutines.awaitAsOne
 import app.cash.turbine.test
 import com.codingpit.muviss.core.common.AppDispatchers
 import com.codingpit.muviss.core.common.AppVersion
+import com.codingpit.muviss.core.common.locale.SystemLocale
 import com.codingpit.muviss.core.common.notifications.NotificationPermissionRequester
 import com.codingpit.muviss.core.database.MuvissDatabase
 import com.codingpit.muviss.core.testing.FakeClock
@@ -55,6 +56,7 @@ class SqlDelightSettingsRepositoryTest {
             ImmediateDispatchers(UnconfinedTestDispatcher()),
             FakeClock(1_000L),
             AppVersion("1.2.3", 42L),
+            database,
         )
     }
 
@@ -135,6 +137,7 @@ class SqlDelightSettingsRepositoryTest {
             ImmediateDispatchers(StandardTestDispatcher(testScheduler)),
             FakeClock(1_000L),
             AppVersion("1.2.3", 42L),
+            database,
         )
         // UNDISPATCHED: the tap runs at once and parks at the hop to io, as it does on the main thread.
         val caller = launch(start = CoroutineStart.UNDISPATCHED) { queued.setDeviceBackupEnabled(true) }
@@ -142,6 +145,28 @@ class SqlDelightSettingsRepositoryTest {
         advanceUntilIdle()
 
         assertEquals(true, repository.observeSettings().first().deviceBackupEnabled)
+    }
+
+    /** #2008: a backup Off waits for Delete all data but is never dropped, so a failed erase cannot leave backup on. */
+    @Test
+    fun a_backup_off_made_before_a_failed_erase_is_still_written() = runTest {
+        val writes = DeviceBackupWrites()
+        val queued = SqlDelightSettingsRepository(
+            database.appSettingsQueries,
+            ExportQueries(database),
+            ImmediateDispatchers(StandardTestDispatcher(testScheduler)),
+            FakeClock(1_000L),
+            AppVersion("1.2.3", 42L),
+            database,
+            writes,
+        )
+        queued.setDeviceBackupEnabled(true)
+
+        val off = launch(start = CoroutineStart.UNDISPATCHED) { queued.setDeviceBackupEnabled(false) }
+        runCatching { writes.erase { error("disk full") } }
+        off.join()
+
+        assertEquals(false, repository.observeSettings().first().deviceBackupEnabled)
     }
 
     @Test
@@ -152,7 +177,7 @@ class SqlDelightSettingsRepositoryTest {
         }
 
         repository.setDeviceBackupEnabled(true)
-        DefaultSettingsApi(repository, SetNotificationsEnabledUseCase(repository, NotificationPermissionRequester.Granted), MutedGenresSession(), NoGenres)
+        DefaultSettingsApi(repository, SetNotificationsEnabledUseCase(repository, NotificationPermissionRequester.Granted), MutedGenresSession(), NoGenres, NoLocale)
             .observeDeviceBackupEnabled().test {
                 assertEquals(true, awaitItem())
                 cancelAndIgnoreRemainingEvents()
@@ -160,10 +185,22 @@ class SqlDelightSettingsRepositoryTest {
     }
 
     @Test
+    fun deviceServiceRegion_is_the_device_region_when_services_are_listed_for_it_else_US() {
+        val tags = mapOf("es-ES" to "ES", "pt-BR" to "BR", "ja_JP" to "JP", "en-CA" to "US", "es" to "US", "en-419" to "US", null to "US")
+        for ((tag, expected) in tags) {
+            val locale = object : SystemLocale {
+                override val languageTag: String? = tag
+            }
+            val api = DefaultSettingsApi(repository, SetNotificationsEnabledUseCase(repository, NotificationPermissionRequester.Granted), MutedGenresSession(), NoGenres, locale)
+            assertEquals(expected, api.deviceServiceRegion(), "for tag $tag")
+        }
+    }
+
+    @Test
     fun setCrashReportsEnabled_persists_and_reaches_the_api() = runTest {
         repository.setCrashReportsEnabled(false)
 
-        DefaultSettingsApi(repository, SetNotificationsEnabledUseCase(repository, NotificationPermissionRequester.Granted), MutedGenresSession(), NoGenres).observeCrashReportsEnabled().test {
+        DefaultSettingsApi(repository, SetNotificationsEnabledUseCase(repository, NotificationPermissionRequester.Granted), MutedGenresSession(), NoGenres, NoLocale).observeCrashReportsEnabled().test {
             assertEquals(false, awaitItem())
             cancelAndIgnoreRemainingEvents()
         }
@@ -266,6 +303,8 @@ class SqlDelightSettingsRepositoryTest {
                 updatedAtEpochMs = watchedAt,
                 isDirty = false,
                 deleted = false,
+                rewatch = false,
+                merged = false,
             )
         }
 
@@ -351,6 +390,11 @@ class SqlDelightSettingsRepositoryTest {
     }
 }
 
+/** A device that reports no locale, so the API's region falls back to US (#1298). */
+private object NoLocale : SystemLocale {
+    override val languageTag: String? = null
+}
+
 /** A catalogue with nothing in it: these tests are about what the api does with settings. */
 private object NoGenres : GenreCatalog {
     override suspend fun genres(type: MediaType) = Result.success(emptyList<Genre>())
@@ -365,6 +409,7 @@ class MutedGenresSettingsTest {
         ImmediateDispatchers(UnconfinedTestDispatcher()),
         FakeClock(1_000L),
         AppVersion("1.2.3", 42L),
+        database,
     )
     private val talk = GenreKey(MediaType.TV, "10767")
 
@@ -415,7 +460,7 @@ class MutedGenresSettingsTest {
     @Test
     fun the_api_lifts_muting_while_the_session_chip_shows_muted_and_puts_it_back() = runTest {
         val session = MutedGenresSession()
-        val api = DefaultSettingsApi(repository, SetNotificationsEnabledUseCase(repository, NotificationPermissionRequester.Granted), session, NoGenres)
+        val api = DefaultSettingsApi(repository, SetNotificationsEnabledUseCase(repository, NotificationPermissionRequester.Granted), session, NoGenres, NoLocale)
 
         val before = api.observeMuting().first()
         session.set(true)
@@ -429,7 +474,7 @@ class MutedGenresSettingsTest {
 
     @Test
     fun search_is_unmuted_unless_the_user_opted_in() = runTest {
-        val api = DefaultSettingsApi(repository, SetNotificationsEnabledUseCase(repository, NotificationPermissionRequester.Granted), MutedGenresSession(), NoGenres)
+        val api = DefaultSettingsApi(repository, SetNotificationsEnabledUseCase(repository, NotificationPermissionRequester.Granted), MutedGenresSession(), NoGenres, NoLocale)
 
         assertEquals(emptySet(), api.observeMuting().first().forSearch.forType(MediaType.TV))
         repository.setMutedGenresInSearch(true)

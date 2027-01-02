@@ -13,6 +13,7 @@ import com.codingpit.muviss.core.network.tmdb.OwnTmdbKey
 import com.codingpit.muviss.core.sync.SyncBackend
 import com.codingpit.muviss.core.sync.SyncIdleLock
 import com.codingpit.muviss.feature.settings.domain.LocalDataEraser
+import com.codingpit.muviss.feature.settings.domain.SupportedLocales
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 
@@ -46,6 +47,8 @@ class SqlDelightLocalDataEraser(
     private val exportedFiles: ExportedFiles = ExportedFiles.None,
     // Stamps `localErase`, which a settings write requested before this erase compares against, in any process (#82).
     private val clock: AppClock = SystemClock(),
+    /** The region the re-seeded settings row starts on, as on a fresh install (#1304). */
+    private val newRowRegion: () -> String = { SupportedLocales.DEFAULT_REGION },
 ) : LocalDataEraser {
 
     // Signs out first, so once the erase starts nothing can pull the library back (#645), and does
@@ -84,6 +87,8 @@ class SqlDelightLocalDataEraser(
             failure = attempt(failure) {
                 eraseRows()
                 rowsErased = true
+                // Before the steps below can fail: a choice made for the deleted row must not land after this.
+                deviceBackupWrites.rowsDeleted()
             }
             failure = attempt(failure) { ownTmdbKey.clear() }
             failure = attempt(failure) { secrets.clearAll() }
@@ -143,6 +148,9 @@ class SqlDelightLocalDataEraser(
             database.syncStateQueries.deleteRow()
             // The persisted session: a restart must not restore it when the remote sign-out failed.
             database.syncAccountQueries.clearSession()
+            // Delete all data leaves a fresh install behind, so the row comes back seeded as one is (#1304). After
+            // `syncCursorQueries.deleteAll()`, which would otherwise drop the record that the region is a seed.
+            database.appSettingsQueries.ensureRowForRegion(newRowRegion()).await()
         }
     }
 }

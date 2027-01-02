@@ -69,6 +69,7 @@ class LocalDataEraserTest {
             dispatchers,
             FakeClock(1L),
             AppVersion("1", 1L),
+            database,
         )
         val fixture = javaClass.getResource("/backups/v1-export.json")!!.readText()
         SqlDelightBackupRestorer(database, dispatchers).restore(fixture)
@@ -119,6 +120,31 @@ class LocalDataEraserTest {
         assertEquals("SYSTEM", database.appSettingsQueries.selectSettings().awaitAsOne().theme)
     }
 
+    /** The re-seeded region is a seed, as on a fresh install: the erase's cursor wipe must not drop that (#1304). */
+    @Test
+    fun `after deleting everything the device's region is seeded again, as a seed`() = runTest {
+        val database = inMemoryDatabase()
+        database.appSettingsQueries.ensureRow()
+        database.appSettingsQueries.updateRegionStamped("FR", 100L).await()
+        val erasures = DataEraseFence()
+        val secrets = InMemorySecretStore()
+        val ownKey = OwnTmdbKey(secrets, HttpClient(MockEngine { respond("{}", HttpStatusCode.OK) }), erasures)
+
+        SqlDelightLocalDataEraser(
+            database,
+            dispatchers,
+            ownKey,
+            secrets,
+            widgetRefresher = WidgetRefresher {},
+            syncBackend = NoOpSyncBackend(),
+            erasures = erasures,
+            newRowRegion = { "ES" },
+        ).deleteAllData()
+
+        assertEquals("ES", database.appSettingsQueries.selectSettings().awaitAsOne().region)
+        assertTrue(database.appSettingsQueries.selectRegionSeeded().awaitAsOne(), "the erase leaves a fresh install's seed, not a choice")
+    }
+
     @Test
     fun `a backup choice made before deleting everything does not come back after it`() = runTest {
         val database = inMemoryDatabase()
@@ -133,6 +159,7 @@ class LocalDataEraserTest {
             queuedIo,
             FakeClock(1L),
             AppVersion("1", 1L),
+            database,
             writes,
         )
         val erasures = DataEraseFence()
@@ -153,7 +180,10 @@ class LocalDataEraserTest {
         ).deleteAllData()
         advanceUntilIdle()
 
-        assertEquals(null, database.appSettingsQueries.selectSettings().awaitAsOneOrNull())
+        // The row comes back as a fresh install's (#1304), and the tap parked before the erase did not land on it (#82).
+        val row = database.appSettingsQueries.selectSettings().awaitAsOne()
+        assertEquals(false, row.deviceBackupEnabled)
+        assertEquals(null, row.displayPreferencesUpdatedAtEpochMs)
         // The one row the erase writes: when it ran, so a tap in another process made before it is dropped (#82).
         assertTrue(database.localEraseQueries.selectLastErase().awaitAsOneOrNull() != null, "Delete all data stamps localErase")
     }
@@ -337,11 +367,14 @@ class LocalDataEraserTest {
             override suspend fun clear(name: String) = throw locked("own key store")
             override suspend fun clearAll() = throw locked("keychain")
         }
+        val writes = DeviceBackupWrites()
+        val requestedBefore = writes.request()
         val eraser = SqlDelightLocalDataEraser(
             database,
             dispatchers,
             OwnTmdbKey(failingStore, HttpClient(MockEngine { respond("{}", HttpStatusCode.OK) }), DataEraseFence()),
             failingStore,
+            writes,
             widgetRefresher = WidgetRefresher {},
             syncBackend = NoOpSyncBackend(),
             erasures = DataEraseFence(),
@@ -353,6 +386,8 @@ class LocalDataEraserTest {
         assertEquals("own key store is locked", failure.message)
         assertEquals(listOf("keychain is locked"), failure.suppressed.map { it.message })
         assertNull(database.syncStateQueries.selectState().awaitAsOneOrNull(), "the rows were erased before both failures")
+        // The erase failed, but its rows went: a settings choice made before it was about the deleted row (#2008).
+        assertEquals(false, writes.write(requestedBefore) { error("a choice for the deleted row must not run") })
     }
 
     @Test

@@ -108,6 +108,12 @@ internal class TestDevice(
         }
     }
 
+    /**
+     * What the settings feature's legacy conversion does, for tests that need one (`PendingLocalConversion`,
+     * #644): the real one is the settings repository's, which `:core:sync` cannot depend on.
+     */
+    var localConversion: PendingLocalConversion = NoOpPendingLocalConversion
+
     var engine = newEngine()
         private set
 
@@ -126,6 +132,7 @@ internal class TestDevice(
         clock,
         titleRefresher = titleRefresher,
         localDataEraser = localDataEraser,
+        localConversion = { localConversion.convert() },
     )
 
     /**
@@ -136,6 +143,12 @@ internal class TestDevice(
     fun signInAs(newUserId: String) {
         server.signUp(newUserId)
         sessionStore = InMemorySessionStore(sessionFor(newUserId))
+        backend = newBackend()
+        engine = newEngine()
+    }
+
+    /** A process restart with the same person signed in: a fresh engine and backend over the same database. */
+    fun restart() {
         backend = newBackend()
         engine = newEngine()
     }
@@ -215,6 +228,7 @@ internal class TestDevice(
         updatedAt: Long = watchedAt,
         isDirty: Boolean = true,
         deleted: Boolean = false,
+        rewatch: Boolean = false,
     ) {
         val episodeId = "$mediaId/$season/$episode"
         database.episodePlayQueries.upsert(
@@ -225,6 +239,8 @@ internal class TestDevice(
             updatedAtEpochMs = updatedAt,
             isDirty = isDirty,
             deleted = deleted,
+            rewatch = rewatch,
+            merged = false,
         )
     }
 
